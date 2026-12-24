@@ -1,7 +1,6 @@
 BEGIN;
 
--- CreateSchema
-CREATE SCHEMA IF NOT EXISTS "public";
+-- Use the existing public schema. Creating it would require database-wide CREATE.
 
 -- CreateEnum
 CREATE TYPE "Role" AS ENUM ('USER', 'ADMIN');
