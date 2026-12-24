@@ -10,9 +10,11 @@ async function main() {
   const target = new URL(process.env.DATABASE_URL);
   if (
     !['127.0.0.1', 'localhost'].includes(target.hostname) ||
-    target.protocol !== 'mysql:' ||
+    target.protocol !== 'postgresql:' ||
     !['/momentum_demo', '/momentum_test'].includes(target.pathname) ||
     target.search ||
+    target.hash ||
+    process.env.RENDER === 'true' ||
     process.env.NODE_ENV === 'production'
   ) {
     throw new Error('Seed only an isolated local momentum_demo or momentum_test database.');

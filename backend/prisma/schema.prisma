@@ -3,16 +3,16 @@ generator client {
 }
 
 datasource db {
-  provider     = "mysql"
-  url          = env("DATABASE_URL")
-  relationMode = "prisma"
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model Badge {
-  badge_id    Int    @id @default(autoincrement())
-  code        String @unique
+  badge_id    Int         @id @default(autoincrement())
+  code        String      @unique
   name        String
   description String
+  awards      UserBadge[]
 }
 
 model Friendship {
@@ -20,13 +20,13 @@ model Friendship {
   user_id    Int
   friend_id  Int
   status     String   @default("PENDING")
-  created_at DateTime @default(now())
+  created_at DateTime @default(now()) @db.Timestamptz(3)
 
   user   users @relation("FriendshipUser", fields: [user_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
   friend users @relation("FriendshipFriend", fields: [friend_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([user_id, friend_id])
-  @@index([friend_id], map: "Friendship_friend_id_fkey")
+  @@index([friend_id])
   @@index([friend_id, status])
   @@index([status])
 }
@@ -40,26 +40,30 @@ model Habit {
   goal           String?
   is_shared      Boolean  @default(false)
   status         String   @default("active")
-  created_at     DateTime @default(now())
-  updated_at     DateTime @updatedAt
+  created_at     DateTime @default(now()) @db.Timestamptz(3)
+  updated_at     DateTime @updatedAt @db.Timestamptz(3)
 
+  owner         users         @relation(fields: [user_id], references: [user_id])
+  logs          HabitLog[]
   shared_habits SharedHabit[] @relation("SharedHabitHabit")
 
-  @@index([user_id], map: "Habit_user_id_fkey")
+  @@unique([habit_id, user_id])
   @@index([user_id, status])
   @@index([status])
 }
 
 model HabitLog {
-  log_id         Int      @id @default(autoincrement())
+  log_id         Int       @id @default(autoincrement())
   habit_id       Int
   user_id        Int
-  log_date       DateTime
-  completed_at   DateTime? @default(now())
-  points_awarded Int      @default(10)
+  log_date       DateTime  @db.Date
+  completed_at   DateTime? @default(now()) @db.Timestamptz(3)
+  points_awarded Int       @default(10)
+
+  participant users @relation(fields: [user_id], references: [user_id])
+  habit       Habit @relation(fields: [habit_id], references: [habit_id])
 
   @@unique([habit_id, user_id, log_date])
-  @@index([user_id], map: "HabitLog_user_id_fkey")
   @@index([user_id, log_date])
   @@index([habit_id, log_date])
 }
@@ -70,32 +74,36 @@ model SharedHabit {
   owner_id   Int
   partner_id Int
 
-  habit   Habit @relation("SharedHabitHabit", fields: [habit_id], references: [habit_id], onDelete: NoAction, onUpdate: NoAction)
+  habit   Habit @relation("SharedHabitHabit", fields: [habit_id, owner_id], references: [habit_id, user_id], onDelete: NoAction, onUpdate: NoAction)
   owner   users @relation("SharedHabitOwner", fields: [owner_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
   partner users @relation("SharedHabitPartner", fields: [partner_id], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([habit_id, partner_id])
-  @@index([owner_id], map: "SharedHabit_owner_id_fkey")
-  @@index([partner_id], map: "SharedHabit_partner_id_fkey")
+  @@index([owner_id])
+  @@index([partner_id])
 }
 
 model UserBadge {
   id         Int      @id @default(autoincrement())
   user_id    Int
   badge_id   Int
-  awarded_at DateTime @default(now())
+  awarded_at DateTime @default(now()) @db.Timestamptz(3)
+
+  user  users @relation(fields: [user_id], references: [user_id])
+  badge Badge @relation(fields: [badge_id], references: [badge_id])
 
   @@unique([user_id, badge_id])
-  @@index([badge_id], map: "UserBadge_badge_id_fkey")
+  @@index([badge_id])
 }
 
 model UserScore {
-  id             Int @id @default(autoincrement())
-  user_id        Int @unique
-  total_score    Int @default(0)
-  level          Int @default(1)
-  current_streak Int @default(0)
-  longest_streak Int @default(0)
+  user           users @relation(fields: [user_id], references: [user_id])
+  id             Int   @id @default(autoincrement())
+  user_id        Int   @unique
+  total_score    Int   @default(0)
+  level          Int   @default(1)
+  current_streak Int   @default(0)
+  longest_streak Int   @default(0)
 }
 
 model users {
@@ -104,14 +112,18 @@ model users {
   name                String   @default("")
   email               String   @unique
   password            String
-  profile_picture_url String? @db.MediumText
-  created_at          DateTime @default(now())
+  profile_picture_url String?  @db.Text
+  created_at          DateTime @default(now()) @db.Timestamptz(3)
 
-  friendships_as_user   Friendship[]   @relation("FriendshipUser")
-  friendships_as_friend Friendship[]   @relation("FriendshipFriend")
-  shared_habits_as_owner SharedHabit[] @relation("SharedHabitOwner")
+  habits                   Habit[]
+  logs                     HabitLog[]
+  badges                   UserBadge[]
+  score                    UserScore?
+  friendships_as_user      Friendship[]  @relation("FriendshipUser")
+  friendships_as_friend    Friendship[]  @relation("FriendshipFriend")
+  shared_habits_as_owner   SharedHabit[] @relation("SharedHabitOwner")
   shared_habits_as_partner SharedHabit[] @relation("SharedHabitPartner")
-  role                Role     @default(USER)
+  role                     Role          @default(USER)
 }
 
 enum Role {

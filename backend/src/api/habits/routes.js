@@ -47,7 +47,8 @@ module.exports = function habitRoutes(db) {
     const where = {
       user_id: req.userId,
       ...(filter && { status: filter }),
-      ...(search && { name: { contains: search } }),
+      // PostgreSQL uses ILIKE for insensitive search. Treat wildcards as literal input.
+      ...(search && { name: { contains: search.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' } }),
     };
     const [rows, total] = await db.$transaction([
       db.habit.findMany({
