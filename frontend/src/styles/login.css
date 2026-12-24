@@ -1,0 +1,192 @@
+.entry {
+  min-height: 100dvh;
+  background: #fcfdf9;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  padding: 18px;
+}
+.login-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: clamp(12px, 2vw, 34px) clamp(18px, 3vw, 60px);
+}
+.login-inner {
+  width: min(100%, 400px);
+  margin: auto;
+  padding: 34px 0 38px;
+  align-self: center;
+}
+.login-inner h1 {
+  font-size: clamp(2.25rem, 3.35vw, 3rem);
+  margin-bottom: 10px;
+}
+.login-inner > p:first-of-type {
+  font-size: 1.025rem;
+}
+.login-inner form {
+  margin: 30px 0 16px;
+}
+.password {
+  display: block;
+  position: relative;
+}
+.password input:not([hidden]) {
+  padding-right: 48px;
+}
+.password button {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  width: 42px;
+  height: 42px;
+  color: var(--muted);
+}
+.switch {
+  text-align: center;
+  font-size: 0.92rem;
+}
+.wide {
+  width: 100%;
+  height: 51px;
+  font-size: 0.98rem;
+}
+.login-inner .centered {
+  margin-top: 10px;
+}
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: #68796f;
+  margin: 17px 0 20px;
+  font-size: 0.86rem;
+}
+.divider::before,
+.divider::after {
+  content: '';
+  height: 1px;
+  background: var(--line);
+  flex: 1;
+}
+.login-art {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-radius: 27px;
+  overflow: hidden;
+  color: #fff;
+  padding: clamp(37px, 4vw, 78px);
+  background:
+    linear-gradient(180deg, #062e29a8, transparent 40%, transparent 65%, #0c28278a),
+    url(/valley.svg) 50% 48% / cover no-repeat;
+}
+.art-copy h2 {
+  font-size: clamp(2.4rem, 4vw, 4.4rem);
+  line-height: 1.07;
+  letter-spacing: -0.051em;
+  font-weight: 720;
+  margin-top: 18px;
+}
+.art-kicker {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  letter-spacing: 0.14em;
+  color: #f2f9df;
+}
+.art-kicker i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.sample-strip {
+  width: min(100%, 400px);
+  margin: 0 auto 1vh;
+  background: #143c35bd;
+  box-shadow: 0 10px 40px #0b342f25;
+  backdrop-filter: blur(14px);
+  border: 1px solid #d9eebf50;
+  border-radius: 20px;
+  padding: 22px 25px 24px;
+}
+.sample-strip .row > span {
+  color: var(--accent);
+  font-size: 0.82rem;
+  font-weight: 550;
+}
+.sample-days {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 18px;
+}
+.sample-days > div {
+  display: grid;
+  place-items: center;
+  gap: 7px;
+  color: #d2e6db;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.sample-days i {
+  width: 31px;
+  height: 31px;
+  border: 1px solid #bdd1c75e;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+.sample-days i.done {
+  background: var(--accent);
+  color: #1b4a38;
+  border-color: transparent;
+}
+@media (max-width: 940px) {
+  .entry {
+    grid-template-columns: 1.12fr 1fr;
+  }
+  .sample-strip {
+    padding: 17px;
+  }
+  .sample-days i {
+    width: 26px;
+    height: 26px;
+  }
+}
+@media (max-width: 780px) {
+  .entry {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+  }
+  .login-art {
+    display: none;
+  }
+  .login-form {
+    flex: 1;
+    padding: 25px clamp(20px, 6vw, 45px);
+  }
+  .login-inner {
+    padding: 38px 0 15px;
+  }
+  .login-form::after {
+    content: '';
+    height: clamp(90px, 15vh, 170px);
+    display: block;
+    align-self: center;
+    width: min(100%, 400px);
+    margin-top: 13px;
+    border-radius: 18px;
+    background: url(/valley.svg) center 49% / cover;
+  }
+  .login-inner form {
+    margin-top: 23px;
+  }
+}

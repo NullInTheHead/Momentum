@@ -1,328 +1,182 @@
-import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
-import { getHabits, getMonthlyStats, getHabitPerformance } from "../utils/api";
-import { ArrowLeft, BarChart3, Sparkles, Flame } from "lucide-react";
-import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend } from "recharts";
+import { useCallback, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ChevronRight } from 'lucide-react';
+import { useAuth, useLoad } from '../context/hooks';
+import { Empty, HabitIcon, Heading, Load, NewHabit } from '../components/common';
+import { plural } from '../utils/dates';
 
-const COLORS = ["#00C2FF", "#6A4BFF", "#0CE6FF"];
-
-export default function Stats() {
-  const [habits, setHabits] = useState([]);
-  const [monthlyStats, setMonthlyStats] = useState(null);
-  const [habitPerformance, setHabitPerformance] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [constellationPositions, setConstellationPositions] = useState({});
-  const [dragging, setDragging] = useState(null);
-  const canvasRef = useRef(null);
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  useEffect(() => {
-    if (habits.length > 0 && canvasRef.current) {
-      drawConstellation();
-    }
-  }, [habits, constellationPositions]);
-
-  const loadData = async () => {
-    try {
-      const [habitsData, monthlyData, performanceData] = await Promise.all([
-        getHabits({ status: "active" }),
-        getMonthlyStats(),
-        getHabitPerformance(),
-      ]);
-      setHabits(habitsData.habits || []);
-      setMonthlyStats(monthlyData);
-      setHabitPerformance(performanceData.performance || []);
-      
-      // Initialize constellation positions if not set
-      if (Object.keys(constellationPositions).length === 0 && habitsData.habits?.length > 0) {
-        const initialPositions = {};
-        habitsData.habits.forEach((habit, idx) => {
-          const angle = (idx / habitsData.habits.length) * Math.PI * 2;
-          const radius = 150;
-          initialPositions[habit.habit_id] = {
-            x: 300 + Math.cos(angle) * radius,
-            y: 300 + Math.sin(angle) * radius,
-          };
-        });
-        setConstellationPositions(initialPositions);
-      }
-    } catch (error) {
-      console.error("Error loading stats:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const drawConstellation = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // Draw connections between habits
-    ctx.strokeStyle = "rgba(0, 194, 255, 0.2)";
-    ctx.lineWidth = 1;
-    for (let i = 0; i < habits.length; i++) {
-      for (let j = i + 1; j < habits.length; j++) {
-        const pos1 = constellationPositions[habits[i].habit_id] || { x: 0, y: 0 };
-        const pos2 = constellationPositions[habits[j].habit_id] || { x: 0, y: 0 };
-        ctx.beginPath();
-        ctx.moveTo(pos1.x, pos1.y);
-        ctx.lineTo(pos2.x, pos2.y);
-        ctx.stroke();
-      }
-    }
-
-    // Draw habit nodes
-    habits.forEach((habit) => {
-      const pos = constellationPositions[habit.habit_id] || { x: 300, y: 300 };
-      const streak = habit.current || 0;
-      const size = Math.max(8, Math.min(20, 8 + streak * 0.5));
-      const intensity = Math.min(1, streak / 30);
-      
-      // Outer glow
-      const gradient = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, size * 2);
-      gradient.addColorStop(0, `rgba(0, 194, 255, ${intensity * 0.8})`);
-      gradient.addColorStop(0.5, `rgba(0, 194, 255, ${intensity * 0.3})`);
-      gradient.addColorStop(1, "rgba(0, 194, 255, 0)");
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, size * 2, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Main star
-      if (streak >= 30) {
-        ctx.fillStyle = "#facc15"; // Gold for milestones
-      } else {
-        ctx.fillStyle = `rgba(0, 194, 255, ${0.5 + intensity * 0.5})`;
-      }
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, size, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Label
-      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.font = "12px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(habit.name.substring(0, 10), pos.x, pos.y + size + 15);
-    });
-  };
-
-  const handleCanvasMouseDown = (e) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    // Check if click is near a habit node
-    for (const habit of habits) {
-      const pos = constellationPositions[habit.habit_id] || { x: 0, y: 0 };
-      const distance = Math.sqrt(Math.pow(x - pos.x, 2) + Math.pow(y - pos.y, 2));
-      if (distance < 30) {
-        setDragging(habit.habit_id);
-        
-        const handleMouseMove = (moveEvent) => {
-          const newX = moveEvent.clientX - rect.left;
-          const newY = moveEvent.clientY - rect.top;
-          
-          setConstellationPositions((prev) => ({
-            ...prev,
-            [habit.habit_id]: {
-              x: newX,
-              y: newY,
-            },
-          }));
-        };
-
-        const handleMouseUp = () => {
-          setDragging(null);
-          document.removeEventListener("mousemove", handleMouseMove);
-          document.removeEventListener("mouseup", handleMouseUp);
-        };
-
-        document.addEventListener("mousemove", handleMouseMove);
-        document.addEventListener("mouseup", handleMouseUp);
-        return;
-      }
-    }
-  };
-
-  const handleCanvasClick = (e) => {
-    if (dragging) return; // Don't navigate if we were dragging
-    
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    // Check if click is near a habit node
-    for (const habit of habits) {
-      const pos = constellationPositions[habit.habit_id] || { x: 0, y: 0 };
-      const distance = Math.sqrt(Math.pow(x - pos.x, 2) + Math.pow(y - pos.y, 2));
-      if (distance < 30) {
-        navigate(`/habit/${habit.habit_id}`);
-        return;
-      }
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-[#03010D] flex items-center justify-center">
-        <div className="text-brand-blue text-xl">Loading...</div>
-      </div>
+function Constellation({ habits }) {
+  const [positions, setPositions] = useState({});
+  const drag = useRef(null);
+  const svg = useRef(null);
+  const nav = useNavigate();
+  const points = habits.map((habit, i) => {
+    const angle = (2 * Math.PI * i) / habits.length - 1.2;
+    const radius = habits.length === 1 ? 0 : 1;
+    const pos = positions[habit.habit_id] || {
+      x: 340 + radius * 235 * Math.cos(angle),
+      y: 154 + radius * 98 * Math.sin(angle),
+    };
+    return { ...habit, ...pos };
+  });
+  function move(e) {
+    if (!drag.current || drag.current.pointer !== e.pointerId) return;
+    const { x, y } = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+      svg.current.getScreenCTM().inverse(),
     );
+    const id = drag.current.id;
+    if (
+      Math.hypot(e.clientX - drag.current.x, e.clientY - drag.current.y) < 5 &&
+      !drag.current.moved
+    )
+      return;
+    drag.current.moved = true;
+    setPositions((prev) => ({
+      ...prev,
+      [id]: { x: Math.min(601, Math.max(79, x)), y: Math.min(280, Math.max(30, y)) },
+    }));
   }
-
-  const pieData = monthlyStats
-    ? [
-        { name: "Completed", value: monthlyStats.completed },
-        { name: "Missed", value: monthlyStats.missed },
-      ]
-    : [];
-
+  function release(e) {
+    if (!drag.current || drag.current.pointer !== e.pointerId) return;
+    if (!drag.current.moved) nav('/habit/' + drag.current.id);
+    drag.current = null;
+  }
   return (
-    <div className="min-h-screen bg-[#03010D] text-white">
-      <div className="max-w-7xl mx-auto px-6 py-8">
-        <button
-          onClick={() => navigate("/dashboard")}
-          className="flex items-center gap-2 text-white/70 hover:text-white mb-6 transition"
-        >
-          <ArrowLeft className="h-5 w-5" />
-          Back to Dashboard
+    <section className="panel night pad stack">
+      <div className="row between wrap">
+        <h2>Momentum constellation</h2>
+        <button className="text-btn" onClick={() => setPositions({})}>
+          Reset layout
         </button>
-
-        <h1 className="text-4xl font-bold mb-8 flex items-center gap-2">
-          <BarChart3 className="h-10 w-10 text-brand-blue" />
-          Statistics & Analytics
-        </h1>
-
-        {/* Charts Section */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-          {/* Monthly Completion Doughnut Chart */}
-          <div className="rounded-2xl border border-white/10 bg-card/70 p-6 backdrop-blur">
-            <h2 className="text-2xl font-semibold mb-4">Last 30 Days</h2>
-            {monthlyStats ? (
-              <div className="flex flex-col items-center">
-                <ResponsiveContainer width="100%" height={300}>
-                  <PieChart>
-                    <Pie
-                      data={pieData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={100}
-                      paddingAngle={5}
-                      dataKey="value"
-                    >
-                      {pieData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="mt-4 text-center">
-                  <p className="text-3xl font-bold text-brand-blue">
-                    {monthlyStats.completed}%
-                  </p>
-                  <p className="text-sm text-white/70">
-                    {monthlyStats.totalCompleted} of {monthlyStats.totalPossible} completions
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <p className="text-white/70 text-center py-12">No data available</p>
-            )}
-          </div>
-
-          {/* Habit Performance Bar Chart */}
-          <div className="rounded-2xl border border-white/10 bg-card/70 p-6 backdrop-blur">
-            <h2 className="text-2xl font-semibold mb-4">Habit Performance</h2>
-            {habitPerformance.length > 0 ? (
-              <ResponsiveContainer width="100%" height={300}>
-                <BarChart data={habitPerformance.slice(0, 5)}>
-                  <XAxis
-                    dataKey="name"
-                    angle={-45}
-                    textAnchor="end"
-                    height={80}
-                    tick={{ fill: "rgba(255, 255, 255, 0.7)", fontSize: 12 }}
-                  />
-                  <YAxis tick={{ fill: "rgba(255, 255, 255, 0.7)" }} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "rgba(15, 16, 40, 0.95)",
-                      border: "1px solid rgba(255, 255, 255, 0.1)",
-                      borderRadius: "8px",
-                      color: "#fff",
-                    }}
-                  />
-                  <Bar dataKey="completionRate" fill="#00C2FF" radius={[8, 8, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <p className="text-white/70 text-center py-12">No data available</p>
-            )}
-          </div>
-        </div>
-
-        {/* Momentum Constellation */}
-        <div className="rounded-2xl border border-white/10 bg-card/70 p-6 backdrop-blur">
-          <div className="flex items-center gap-2 mb-6">
-            <Sparkles className="h-6 w-6 text-brand-blue" />
-            <h2 className="text-2xl font-semibold">Momentum Constellation</h2>
-          </div>
-          <p className="text-white/70 mb-6">
-            Your habits as stars in a constellation. Click and drag to organize. Click a star to view details.
-          </p>
-          
-          {habits.length === 0 ? (
-            <div className="text-center py-12 text-white/70">
-              <p>Create habits to build your constellation!</p>
-            </div>
-          ) : (
-            <div className="relative">
-              <div className="flex justify-center">
-                <canvas
-                  ref={canvasRef}
-                  width={600}
-                  height={600}
-                  className="border border-white/10 rounded-xl cursor-pointer max-w-full"
-                  style={{ maxHeight: "600px" }}
-                  onClick={handleCanvasClick}
-                  onMouseDown={handleCanvasMouseDown}
-                />
-              </div>
-              <div className="mt-4 flex flex-wrap gap-4 text-sm text-white/70">
-                <div className="flex items-center gap-2">
-                  <div className="w-3 h-3 rounded-full bg-brand-blue/50" />
-                  <span>Active habit</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="w-3 h-3 rounded-full bg-[#facc15]" />
-                  <span>30+ day streak (Gold)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Flame className="h-4 w-4 text-brand-blue" />
-                  <span>Size = Streak length</span>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
       </div>
-    </div>
+      <p>
+        Each star is a habit. A longer current streak grows its star. Drag to arrange or select to
+        open.
+      </p>
+      <svg
+        viewBox="0 0 680 330"
+        ref={svg}
+        className="stars"
+        aria-label="Habit constellation"
+        onPointerMove={move}
+        onPointerCancel={() => {
+          drag.current = null;
+        }}
+        onPointerUp={release}
+      >
+        <defs>
+          <radialGradient id="halo">
+            <stop stopColor="#caef96" stopOpacity="0.6" />
+            <stop offset="1" stopColor="#caef96" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        {Array.from({ length: 63 }, (_, i) => (
+          <circle
+            key={i}
+            cx={(i * i * 37 + 17) % 680}
+            cy={(i * 97 + 5) % 325}
+            r={(i % 3) + 0.3}
+            opacity=".24"
+            fill="#cef8ea"
+          />
+        ))}
+        <polygon
+          points={points.map((p) => [p.x, p.y].join(',')).join(' ')}
+          stroke="#a6dacc"
+          strokeOpacity=".42"
+          fill="none"
+          strokeDasharray="4 5"
+        />
+        {points.map((h) => {
+          const r = Math.min(18, 7 + h.current * 0.8);
+          return (
+            <g
+              role="link"
+              tabIndex="0"
+              aria-label={h.name + ' · ' + plural(h.current, h.unit)}
+              key={h.habit_id}
+              transform={'translate(' + h.x + ' ' + h.y + ')'}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') nav('/habit/' + h.habit_id);
+              }}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                drag.current = { id: h.habit_id, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+              }}
+            >
+              <circle r={r * 3.5} fill="url(#halo)" />
+              <circle r={r} fill="#d9faab" />
+              <text textAnchor="middle" y={r + 22} fill="white">
+                {h.name.length > 17 ? h.name.slice(0, 15) + '…' : h.name}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </section>
   );
 }
 
+export default function Stats() {
+  const { api } = useAuth();
+  const result = useLoad(useCallback(() => api.stats(), [api]));
+  return (
+    <>
+      <Heading kicker="Last 30 days" title="Insights" />
+      <Load result={result}>
+        {(stats) =>
+          !stats.performance.length ? (
+            <section className="panel">
+              <Empty title="No active habits" action={<NewHabit />}>
+                Create a habit to start measuring progress.
+              </Empty>
+            </section>
+          ) : (
+            <div className="stack">
+              <section className="panel pad stats-top">
+                <div className="ring" style={{ '--angle': stats.completed * 3.6 + 'deg' }}>
+                  <b>{stats.completed}%</b>
+                </div>
+                <div>
+                  <h2>
+                    {stats.totalCompleted} of {stats.totalPossible} targets met
+                  </h2>
+                  <p>
+                    Active habits only, from their start date. Weekly goals count up to their target
+                    for each Monday–Sunday period.
+                  </p>
+                </div>
+              </section>
+              <section className="panel">
+                <div className="panel-heading">
+                  <h2>Habit performance</h2>
+                </div>
+                {stats.performance.map((h) => (
+                  <Link
+                    to={'/habit/' + h.habit_id}
+                    key={h.habit_id}
+                    className="row record performance"
+                  >
+                    <HabitIcon name={h.name} />
+                    <div className="grow">
+                      <h3>{h.name}</h3>
+                      <p className="small">
+                        {plural(h.completions, 'check-ins')} · {plural(h.current, h.unit)} in a row
+                      </p>
+                    </div>
+                    <div className="track">
+                      <i style={{ width: h.completionRate + '%' }} />
+                    </div>
+                    <b>{h.completionRate}%</b>
+                    <ChevronRight size={17} />
+                  </Link>
+                ))}
+              </section>
+              <Constellation habits={stats.performance} />
+            </div>
+          )
+        }
+      </Load>
+    </>
+  );
+}

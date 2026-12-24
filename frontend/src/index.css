@@ -1,7 +1,4 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-body {
-  @apply bg-[#030014] text-white antialiased;
-}
+@import './styles/base.css';
+@import './styles/login.css';
+@import './styles/workspace.css';
+@import './styles/insights.css';
