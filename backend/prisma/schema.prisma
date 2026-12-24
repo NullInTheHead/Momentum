@@ -55,7 +55,7 @@ model HabitLog {
   habit_id       Int
   user_id        Int
   log_date       DateTime
-  completed_at   DateTime @default(now())
+  completed_at   DateTime? @default(now())
   points_awarded Int      @default(10)
 
   @@unique([habit_id, user_id, log_date])
@@ -104,7 +104,7 @@ model users {
   name                String   @default("")
   email               String   @unique
   password            String
-  profile_picture_url String?
+  profile_picture_url String? @db.MediumText
   created_at          DateTime @default(now())
 
   friendships_as_user   Friendship[]   @relation("FriendshipUser")
