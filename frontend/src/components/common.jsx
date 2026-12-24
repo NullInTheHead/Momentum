@@ -33,9 +33,7 @@ export function Avatar({ person }) {
   return person.profile_picture_url?.startsWith('data:image/') ? (
     <img className="avatar" src={person.profile_picture_url} alt="" />
   ) : (
-    <span aria-hidden className="avatar">
-      {initials(title)}
-    </span>
+    <span aria-hidden className="avatar" data-initials={initials(title)} />
   );
 }
 

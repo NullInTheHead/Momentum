@@ -67,8 +67,9 @@ function Shell() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <NavLink to="/profile" aria-label="Profile" className="row profile-nav">
+          <NavLink to="/profile" className="row profile-nav">
             <Avatar person={user} />
+            <span className="profile-action">Profile</span>
             <div className="profile-name">
               <strong>{user.name || user.username}</strong>
               <span>@{user.username}</span>

@@ -92,7 +92,7 @@ For integration tests, create a separate disposable MySQL database named `moment
 (cd frontend && npx playwright install chromium && npm run test:e2e)
 ```
 
-Browser tests start their own API and preview server on loopback ports 46171 and 46172. To use a local Chrome binary, set `CHROME_EXECUTABLE` to its absolute path. Tests cover logout replay, authentication errors, image uploads, simultaneous check-ins, scoring and undo, invitation consent, cross-account privacy, revocation, archive, account deletion and offline demo isolation.
+Browser tests start their own API and preview server on loopback ports 46171 and 46172. To use a local Chrome binary, set `CHROME_EXECUTABLE` to its absolute path. Tests cover logout replay, authentication errors, image uploads, simultaneous check-ins, scoring and undo, invitation consent, cross-account privacy, revocation, archive, account deletion and offline demo isolation. Browser checks also run axe on the guest sign-in, registration, dashboard and Insights screens at mobile and desktop widths. Automated checks cover only a subset of accessibility requirements.
 
 ## Deployment and recovery
 
