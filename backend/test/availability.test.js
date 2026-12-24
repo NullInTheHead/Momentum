@@ -6,20 +6,8 @@ const { configuration } = require('../src/config');
 const { createApp } = require('../src/app');
 const { readiness } = require('../src/config/database');
 
-const users = {
-  findFirst() {},
-  findUnique() {
-    return null;
-  },
-};
 const failingDb = {
-  users,
-  habit: users,
-  habitLog: users,
-  sharedHabit: users,
-  friendship: users,
-  userScore: users,
-  $transaction() {
+  $queryRaw() {
     throw new Error('database credentials must never reach responses');
   },
 };
@@ -39,10 +27,22 @@ test('unavailable storage leaves liveness up and readiness closed', async () => 
       status: 'unavailable',
     });
   }
-  assert.equal(
-    await readiness({ ...failingDb, $transaction: () => new Promise(() => {}) }, 15),
-    false,
-  );
+  assert.equal(await readiness({ $queryRaw: () => new Promise(() => {}) }, 15), false);
+});
+
+test('readiness checks the migrated schema in one round trip without fetching records', async () => {
+  const calls = [];
+  const db = {
+    async $queryRaw([query]) {
+      calls.push(query);
+      return [];
+    },
+  };
+  assert.equal(await readiness(db), true);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /profile_picture_url/);
+  assert.match(calls[0], /daily_deadline/);
+  assert.match(calls[0], /LIMIT 0\s*$/);
 });
 
 test('credentialed cross-origin policy requires a known origin and a write header', async () => {

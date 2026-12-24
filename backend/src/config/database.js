@@ -2,22 +2,20 @@ const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
 
-async function readiness(db, deadline = 3500) {
-  // Check the model columns the application actually reads. SELECT 1 alone
-  // would pass on a brand-new database without Momentum's migrations.
+async function readiness(db, deadline = 6000) {
+  // PostgreSQL resolves column names and SELECT privileges even with LIMIT 0.
+  // This checks the deployed schema in one round trip without reading user data.
   let timeout;
   try {
     return await Promise.race([
-      db
-        .$transaction([
-          db.users.findFirst({ select: { user_id: true, role: true, profile_picture_url: true } }),
-          db.habit.findFirst({ select: { goal: true, daily_deadline: true } }),
-          db.habitLog.findFirst({ select: { log_date: true } }),
-          db.sharedHabit.findFirst({ select: { id: true } }),
-          db.friendship.findFirst({ select: { id: true } }),
-          db.userScore.findFirst({ select: { id: true } }),
-        ])
-        .then(() => true),
+      db.$queryRaw`
+        SELECT u.user_id, u.role::text, u.profile_picture_url, h.goal, h.daily_deadline,
+               l.log_date, s.id AS shared_id, f.id AS friendship_id, sc.id AS score_id,
+               b.badge_id, ub.id AS user_badge_id
+        FROM users u, "Habit" h, "HabitLog" l, "SharedHabit" s,
+             "Friendship" f, "UserScore" sc, "Badge" b, "UserBadge" ub
+        LIMIT 0
+      `.then(() => true),
       new Promise((resolve) => {
         timeout = setTimeout(() => resolve(false), deadline);
       }),
