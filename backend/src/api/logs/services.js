@@ -1,160 +1,101 @@
-const { getPrismaClient } = require("../../config/database");
-const { NotFoundError, BadRequestError } = require("../../utils/errors");
-const {
-  ERROR_MESSAGES,
-  POINTS,
-  USER_SCORE,
-  HABIT_STATUS,
-  DATE_CONSTANTS,
-  PAGINATION,
-} = require("../../config/constants");
-const prisma = getPrismaClient();
-async function updateUserScore(userId, points) {
-  let userScore = await prisma.userScore.findUnique({
+const { dayKey, shift, dueOn, civilDay, isScheduled } = require('../../utils/calendar');
+const { HttpError, requireFound } = require('../../utils/errors');
+const { locked } = require('../../config/database');
+const { accessible } = require('../habits/services');
+
+const POINTS = 10;
+const BONUS = 50;
+function levelFor(score) {
+  return 1 + Math.floor(score / 1000);
+}
+
+async function syncScore(tx, userId) {
+  const totals = await tx.habitLog.aggregate({
     where: { user_id: userId },
+    _sum: { points_awarded: true },
   });
-  if (!userScore) {
-    userScore = await prisma.userScore.create({
+  const total_score = totals._sum.points_awarded || 0;
+  const data = { total_score, level: levelFor(total_score) };
+  await tx.userScore.upsert({
+    where: { user_id: userId },
+    create: { user_id: userId, ...data },
+    update: data,
+  });
+}
+
+function dateWindow(day) {
+  return { gte: new Date(day), lt: new Date(shift(day, 1)) };
+}
+
+// The bonus is attached to one completion. Undoing the day cannot leave an
+// orphan bonus or accumulate a second bonus on a later check-in.
+async function reconcileBonus(tx, userId, day, zone) {
+  const { weekOf } = require('../../utils/calendar');
+  const habits = await tx.habit.findMany({ where: { user_id: userId, status: 'active' } });
+  const logs = await tx.habitLog.findMany({
+    where: {
+      user_id: userId,
+      log_date: { gte: new Date(weekOf(day)), lt: new Date(shift(day, 1)) },
+    },
+    orderBy: { log_id: 'asc' },
+  });
+  const todays = logs.filter((log) => dayKey(log.log_date) === day);
+  const daysById = new Map(habits.map((h) => [h.habit_id, []]));
+  for (const log of logs) daysById.get(log.habit_id)?.push(dayKey(log.log_date));
+  const due = habits.filter(
+    (h) => civilDay(h.created_at, zone) <= day && dueOn(h.frequency, daysById.get(h.habit_id), day),
+  );
+  const completed = new Set(todays.map((l) => l.habit_id));
+  const perfect = due.length > 0 && due.every((h) => completed.has(h.habit_id));
+  const recipient = perfect && todays.find((log) => log.habit_id === due[0].habit_id);
+  for (const log of todays) {
+    const points = log.log_id === recipient?.log_id ? POINTS + BONUS : POINTS;
+    if (log.points_awarded !== points)
+      await tx.habitLog.update({ where: { log_id: log.log_id }, data: { points_awarded: points } });
+  }
+  await syncScore(tx, userId);
+}
+
+async function addLog(db, req, habitId, day) {
+  const { userId, today, zone } = req;
+  if (day > today) throw new HttpError(400, 'Future check-ins are not allowed.');
+  return locked(db, [userId], async (tx) => {
+    const habit = await accessible(tx, userId, habitId);
+    if (habit.status !== 'active')
+      throw new HttpError(409, 'Restore the habit before checking in.');
+    if (day < civilDay(habit.created_at, zone))
+      throw new HttpError(400, 'Choose a day after the habit started.');
+    if (!isScheduled(day, habit.frequency))
+      throw new HttpError(400, 'This is a rest day for this habit.');
+    const existing = await tx.habitLog.findFirst({
+      where: { user_id: userId, habit_id: habitId, log_date: dateWindow(day) },
+    });
+    if (existing) throw new HttpError(409, 'Already checked in for that day.');
+    const log = await tx.habitLog.create({
       data: {
+        habit_id: habitId,
         user_id: userId,
-        total_score: points,
-        level: USER_SCORE.INITIAL_LEVEL,
+        log_date: new Date(day),
+        completed_at: new Date(),
+        points_awarded: POINTS,
       },
     });
-  } else {
-    const newScore = userScore.total_score + points;
-    const newLevel = Math.floor(newScore / USER_SCORE.POINTS_PER_LEVEL) + 1;
-    userScore = await prisma.userScore.update({
-      where: { user_id: userId },
-      data: {
-        total_score: newScore,
-        level: newLevel,
-      },
-    });
-  }
-  return userScore;
-}
-async function createLog({ habitId, userId, log_date }) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const targetDate = log_date ? new Date(log_date) : new Date();
-  targetDate.setHours(0, 0, 0, 0);
-  const existingLog = await prisma.habitLog.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-      log_date: {
-        gte: targetDate,
-        lt: new Date(targetDate.getTime() + DATE_CONSTANTS.MS_PER_DAY),
-      },
-    },
-  });
-  if (existingLog) {
-    throw new BadRequestError(ERROR_MESSAGES.LOG_EXISTS);
-  }
-  const log = await prisma.habitLog.create({
-    data: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-      log_date: targetDate,
-      completed_at: new Date(),
-      points_awarded: POINTS.HABIT_COMPLETION,
-    },
-  });
-  await updateUserScore(userId, POINTS.HABIT_COMPLETION);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const allHabits = await prisma.habit.findMany({
-    where: {
-      user_id: userId,
-      status: HABIT_STATUS.ACTIVE,
-    },
-  });
-  const todayLogs = await prisma.habitLog.findMany({
-    where: {
-      user_id: userId,
-      log_date: {
-        gte: today,
-        lt: new Date(today.getTime() + DATE_CONSTANTS.MS_PER_DAY),
-      },
-    },
-  });
-  if (allHabits.length > 0 && todayLogs.length === allHabits.length) {
-    await updateUserScore(userId, POINTS.ALL_HABITS_BONUS);
-  }
-  return log;
-}
-async function getLogs({ habitId, userId, page, limit }) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const pageNum = parseInt(page) || PAGINATION.DEFAULT_PAGE;
-  const limitNum = parseInt(limit) || 20;
-  const skip = (pageNum - 1) * limitNum;
-  const [logs, total] = await Promise.all([
-    prisma.habitLog.findMany({
-      where: {
-        habit_id: parseInt(habitId),
-        user_id: userId,
-      },
-      skip,
-      take: limitNum,
-      orderBy: {
-        log_date: "desc",
-      },
-    }),
-    prisma.habitLog.count({
-      where: {
-        habit_id: parseInt(habitId),
-        user_id: userId,
-      },
-    }),
-  ]);
-  return {
-    logs,
-    pagination: {
-      page: pageNum,
-      limit: limitNum,
-      total,
-      totalPages: Math.ceil(total / limitNum),
-    },
-  };
-}
-async function deleteLog({ habitId, logId, userId }) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const log = await prisma.habitLog.findFirst({
-    where: {
-      log_id: parseInt(logId),
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!log) {
-    throw new NotFoundError(ERROR_MESSAGES.LOG_NOT_FOUND);
-  }
-  await prisma.habitLog.delete({
-    where: { log_id: parseInt(logId) },
+    await reconcileBonus(tx, userId, day, zone);
+    return tx.habitLog.findUniqueOrThrow({ where: { log_id: log.log_id } });
   });
 }
-module.exports = { createLog, getLogs, deleteLog };
+
+async function removeLog(db, req, habitId, logId) {
+  return locked(db, [req.userId], async (tx) => {
+    await accessible(tx, req.userId, habitId);
+    const log = requireFound(
+      await tx.habitLog.findFirst({
+        where: { log_id: logId, user_id: req.userId, habit_id: habitId },
+      }),
+    );
+    await tx.habitLog.delete({ where: { log_id: logId } });
+    await reconcileBonus(tx, req.userId, dayKey(log.log_date), req.zone);
+  });
+}
+
+module.exports = { addLog, removeLog, syncScore, levelFor };

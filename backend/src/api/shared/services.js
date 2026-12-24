@@ -1,221 +1,121 @@
-const { getPrismaClient } = require("../../config/database");
-const { NotFoundError, ConflictError } = require("../../utils/errors");
-const { ERROR_MESSAGES } = require("../../config/constants");
-const prisma = getPrismaClient();
-async function shareHabit(userId, habitId, friendId) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const existingShare = await prisma.sharedHabit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      partner_id: parseInt(friendId),
-    },
-  });
-  if (existingShare) {
-    throw new ConflictError(ERROR_MESSAGES.HABIT_ALREADY_SHARED);
-  }
-  const sharedHabit = await prisma.sharedHabit.create({
-    data: {
-      habit_id: parseInt(habitId),
-      owner_id: userId,
-      partner_id: parseInt(friendId),
-    },
-  });
-  await prisma.habit.update({
-    where: { habit_id: parseInt(habitId) },
-    data: { is_shared: true },
-  });
-  return sharedHabit;
+const { accepted, owned, updateSharedFlag } = require('../habits/services');
+const { publicProfile } = require('../../middleware/auth');
+const { HttpError, requireFound } = require('../../utils/errors');
+const { locked } = require('../../config/database');
+const { dayKey } = require('../../utils/calendar');
+const { streak } = require('../../utils/streakCalculator');
+
+function otherId(link, userId) {
+  return link.owner_id === userId ? link.partner_id : link.owner_id;
 }
-async function unshareHabit(userId, sharedHabitId) {
-  const sharedHabit = await prisma.sharedHabit.findFirst({
-    where: {
-      id: parseInt(sharedHabitId),
-      owner_id: userId,
-    },
+async function acceptedFriends(tx, userId) {
+  const rows = await tx.friendship.findMany({
+    where: { status: 'ACCEPTED', OR: [{ user_id: userId }, { friend_id: userId }] },
+    include: { user: { select: publicProfile }, friend: { select: publicProfile } },
+    orderBy: { id: 'desc' },
   });
-  if (!sharedHabit) {
-    throw new NotFoundError(ERROR_MESSAGES.SHARED_HABIT_NOT_FOUND);
-  }
-  await prisma.sharedHabit.delete({
-    where: { id: parseInt(sharedHabitId) },
-  });
-  const remainingShares = await prisma.sharedHabit.count({
-    where: { habit_id: sharedHabit.habit_id },
-  });
-  if (remainingShares === 0) {
-    await prisma.habit.update({
-      where: { habit_id: sharedHabit.habit_id },
-      data: { is_shared: false },
-    });
-  }
+  return rows.map((f) => ({ ...(f.user_id === userId ? f.friend : f.user), friendship_id: f.id }));
 }
-async function getSharedHabits(userId) {
-  const sharedHabits = await prisma.sharedHabit.findMany({
-    where: {
-      OR: [
-        { owner_id: userId },
-        { partner_id: userId },
-      ],
-    },
+
+// Return only explicitly shared habits. Treat stale links and rows whose claimed
+// owner does not own the habit as unusable, including rows from earlier versions.
+async function visibleLinks(tx, userId) {
+  const friends = await acceptedFriends(tx, userId);
+  const allowed = new Set(friends.map((f) => f.user_id));
+  const rows = await tx.sharedHabit.findMany({
+    where: { OR: [{ owner_id: userId }, { partner_id: userId }] },
     include: {
-      habit: true,
-      owner: {
-        select: {
-          user_id: true,
-          username: true,
-          name: true,
-          profile_picture_url: true,
-        },
+      habit: {
+        select: { habit_id: true, name: true, frequency: true, user_id: true, status: true },
       },
-      partner: {
-        select: {
-          user_id: true,
-          username: true,
-          name: true,
-          profile_picture_url: true,
-        },
-      },
+      owner: { select: publicProfile },
+      partner: { select: publicProfile },
     },
+    orderBy: { id: 'desc' },
   });
-  return sharedHabits;
+  return rows.filter(
+    (link) =>
+      allowed.has(otherId(link, userId)) &&
+      link.habit.user_id === link.owner_id &&
+      link.habit.status === 'active',
+  );
 }
-async function createBuddy(userId, userHabitId, friendHabitId, friendId) {
-  const userHabitIdInt = parseInt(userHabitId);
-  const friendIdInt = parseInt(friendId);
-  const friendHabitIdInt = parseInt(friendHabitId);
-  const existingBuddy = await prisma.sharedHabit.findFirst({
-    where: {
-      habit_id: userHabitIdInt,
-      owner_id: userId,
-      partner_id: friendIdInt,
-    },
+
+async function sharedProgress(tx, userId, today) {
+  const rows = await visibleLinks(tx, userId);
+  if (!rows.length) return [];
+  const logs = await tx.habitLog.findMany({
+    where: { OR: rows.map((r) => ({ habit_id: r.habit_id, user_id: r.owner_id })) },
+    select: { habit_id: true, log_date: true },
+    orderBy: { log_date: 'desc' },
   });
-  if (existingBuddy) {
-    throw new ConflictError("Already accountability buddies for this habit");
-  }
-  const sharedHabit1 = await prisma.sharedHabit.create({
-    data: {
-      habit_id: userHabitIdInt,
-      owner_id: userId,
-      partner_id: friendIdInt,
-    },
-  });
-  const sharedHabit2 = await prisma.sharedHabit.create({
-    data: {
-      habit_id: friendHabitIdInt,
-      owner_id: friendIdInt,
-      partner_id: userId,
-    },
-  });
-  return [sharedHabit1, sharedHabit2];
-}
-async function getBuddyProgress(userId, habitId) {
-  const habitIdInt = parseInt(habitId);
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: habitIdInt,
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError("Habit not found");
-  }
-  const sharedHabit = await prisma.sharedHabit.findFirst({
-    where: {
-      habit_id: habitIdInt,
-      owner_id: userId,
-    },
-  });
-  if (!sharedHabit) {
-    throw new NotFoundError("No accountability buddy for this habit");
-  }
-  const partnerId = sharedHabit.partner_id;
-  const partnerSharedHabit = await prisma.sharedHabit.findFirst({
-    where: {
-      owner_id: partnerId,
-      partner_id: userId,
-    },
-  });
-  if (!partnerSharedHabit) {
-    throw new NotFoundError("Partner habit not found");
-  }
-  const partnerHabitId = partnerSharedHabit.habit_id;
-  const partnerScore = await prisma.userScore.findUnique({
-    where: { user_id: partnerId },
-  });
-  const lastLog = await prisma.habitLog.findFirst({
-    where: {
-      habit_id: partnerHabitId,
-      user_id: partnerId,
-    },
-    orderBy: {
-      log_date: 'desc',
-    },
-  });
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const todayLog = await prisma.habitLog.findFirst({
-    where: {
-      habit_id: partnerHabitId,
-      user_id: partnerId,
-      log_date: {
-        gte: today,
-        lt: tomorrow,
-      },
-    },
-  });
-  const partner = await prisma.users.findUnique({
-    where: { user_id: partnerId },
-    select: {
-      user_id: true,
-      username: true,
-      name: true,
-      profile_picture_url: true,
-    },
-  });
-  return {
-    partner,
-    streak: partnerScore?.current_streak || 0,
-    last_completion: lastLog?.log_date || null,
-    completed_today: !!todayLog,
-  };
-}
-async function removeBuddy(userId, sharedHabitId) {
-  const sharedHabitIdInt = parseInt(sharedHabitId);
-  const sharedHabit = await prisma.sharedHabit.findFirst({
-    where: {
-      id: sharedHabitIdInt,
-      owner_id: userId,
-    },
-  });
-  if (!sharedHabit) {
-    throw new NotFoundError("Shared habit not found");
-  }
-  const partnerId = sharedHabit.partner_id;
-  await prisma.sharedHabit.deleteMany({
-    where: {
-      OR: [
-        { id: sharedHabitIdInt },
-        { owner_id: partnerId, partner_id: userId },
-      ],
-    },
+  const byHabit = new Map(rows.map((r) => [r.habit_id, []]));
+  for (const log of logs) byHabit.get(log.habit_id).push(dayKey(log.log_date));
+  return rows.map((r) => {
+    const days = byHabit.get(r.habit_id);
+    const { current, unit } = streak(days, today, r.habit.frequency);
+    return {
+      ...r,
+      streak: current,
+      unit,
+      last_completion: days[0] || null,
+      completed_today: days.includes(today),
+    };
   });
 }
-module.exports = {
-  shareHabit,
-  unshareHabit,
-  getSharedHabits,
-  createBuddy,
-  getBuddyProgress,
-  removeBuddy,
-};
+
+async function overlaps(tx, userId, friendId) {
+  await accepted(tx, userId, friendId);
+  const mine = await tx.habit.findMany({
+    where: { user_id: userId, status: 'active' },
+    select: { name: true, habit_id: true },
+  });
+  const links = await visibleLinks(tx, userId);
+  const incoming = links.filter((l) => l.owner_id === friendId);
+  const shared = new Set(links.filter((l) => l.partner_id === friendId).map((l) => l.habit_id));
+  return incoming.flatMap((link) =>
+    mine
+      .filter((h) => h.name.toLowerCase() === link.habit.name.toLowerCase())
+      .map((h) => ({
+        name: h.name,
+        user_habit_id: h.habit_id,
+        friend_habit_id: link.habit_id,
+        paired: shared.has(h.habit_id),
+      })),
+  );
+}
+
+async function share(db, userId, habitId, partnerId, reciprocalId) {
+  if (userId === partnerId) throw new HttpError(400, 'Choose a friend.');
+  return locked(db, [userId, partnerId], async (tx) => {
+    await accepted(tx, userId, partnerId);
+    const habit = await owned(tx, userId, habitId);
+    if (habit.status !== 'active') throw new HttpError(409, 'Restore this habit before sharing.');
+    if (reciprocalId) {
+      const matches = await overlaps(tx, userId, partnerId);
+      requireFound(
+        matches.find((m) => m.user_habit_id === habitId && m.friend_habit_id === reciprocalId),
+        'Your friend needs to share their matching habit first.',
+      );
+    }
+    const link = await tx.sharedHabit.create({
+      data: { habit_id: habitId, owner_id: userId, partner_id: partnerId },
+    });
+    await updateSharedFlag(tx, habitId);
+    return link;
+  });
+}
+
+async function revoke(db, userId, scope) {
+  return locked(db, [userId], async (tx) => {
+    const link = requireFound(
+      await tx.sharedHabit.findFirst({
+        where: { ...scope, OR: [{ owner_id: userId }, { partner_id: userId }] },
+      }),
+    );
+    await tx.sharedHabit.delete({ where: { id: link.id } });
+    await updateSharedFlag(tx, link.habit_id);
+  });
+}
+
+module.exports = { acceptedFriends, visibleLinks, sharedProgress, overlaps, share, revoke };

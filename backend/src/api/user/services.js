@@ -1,320 +1,126 @@
-const { getPrismaClient } = require("../../config/database");
-const { formatUsername, formatName } = require("../../utils/formatters");
-const { calculateStreak, calculateCurrentStreak } = require("../../utils/streakCalculator");
-const { NotFoundError, ConflictError, BadRequestError } = require("../../utils/errors");
-const {
-  ERROR_MESSAGES,
-  USER_SCORE,
-  HABIT_STATUS,
-  DATE_CONSTANTS,
-} = require("../../config/constants");
-const prisma = getPrismaClient();
-async function getUserSummary(userId) {
-  let userScore = await prisma.userScore.findUnique({
-    where: { user_id: userId },
-  });
-  if (!userScore) {
-    userScore = await prisma.userScore.create({
-      data: {
-        user_id: userId,
-        total_score: USER_SCORE.INITIAL_SCORE,
-        level: USER_SCORE.INITIAL_LEVEL,
-      },
-    });
-  }
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const [activeHabits, todayLogs, allLogs] = await Promise.all([
-    prisma.habit.findMany({
-      where: {
-        user_id: userId,
-        status: HABIT_STATUS.ACTIVE,
-      },
-      select: {
-        habit_id: true,
-      },
-    }),
-    prisma.habitLog.findMany({
-      where: {
-        user_id: userId,
-        log_date: {
-          gte: today,
-          lt: new Date(today.getTime() + DATE_CONSTANTS.MS_PER_DAY),
-        },
-      },
-    }),
-    prisma.habitLog.findMany({
+const { dayKey, civilDay, percent, dueOn, shift, performance } = require('../../utils/calendar');
+const { streak } = require('../../utils/streakCalculator');
+const { levelFor, syncScore } = require('../logs/services');
+const { locked } = require('../../config/database');
+const { updateSharedFlag } = require('../habits/services');
+
+async function activity(db, { userId, zone, today }) {
+  const [habits, logs] = await db.$transaction([
+    db.habit.findMany({ where: { user_id: userId, status: 'active' }, orderBy: { name: 'asc' } }),
+    db.habitLog.findMany({
       where: { user_id: userId },
-      orderBy: { log_date: "desc" },
+      select: { habit_id: true, log_date: true, points_awarded: true },
     }),
   ]);
-  const todayCompletion =
-    activeHabits.length > 0
-      ? Math.round((todayLogs.length / activeHabits.length) * 100)
-      : 0;
-  const logsByHabit = {};
-  allLogs.forEach((log) => {
-    if (!logsByHabit[log.habit_id]) {
-      logsByHabit[log.habit_id] = [];
-    }
-    logsByHabit[log.habit_id].push(log);
-  });
-  let longestStreak = 0;
-  for (const habit of activeHabits) {
-    const logs = logsByHabit[habit.habit_id] || [];
-    const streak = calculateStreak(logs).longest;
-    if (streak > longestStreak) longestStreak = streak;
+  const dates = new Map(habits.map((h) => [h.habit_id, new Set()]));
+  const counts = new Map();
+  let score = 0;
+  for (const log of logs) {
+    const day = dayKey(log.log_date);
+    dates.get(log.habit_id)?.add(day);
+    counts.set(day, (counts.get(day) || 0) + 1);
+    score += log.points_awarded;
   }
+  const active = habits.map((h) => ({
+    ...h,
+    days: [...dates.get(h.habit_id)],
+    started: civilDay(h.created_at, zone),
+  }));
+  return { active, counts, score, today };
+}
+
+function summary({ active, counts, score, today }) {
+  const { current, longest } = streak([...counts.keys()], today);
+  const due = active.filter((h) => dueOn(h.frequency, h.days, today));
+  const done = due.filter((h) => h.days.includes(today)).length;
   return {
-    score: userScore.total_score,
-    level: userScore.level,
-    longestStreak,
-    todayCompletion,
-    activeHabitsCount: activeHabits.length,
-    todayCompletedCount: todayLogs.length,
+    today,
+    score,
+    level: levelFor(score),
+    currentStreak: current,
+    longestStreak: longest,
+    todayCompletion: percent(done, due.length),
+    activeHabitsCount: active.length,
+    todayCompletedCount: done,
+    todayDueCount: due.length,
+    totalCheckIns: [...counts.values()].reduce((sum, n) => sum + n, 0),
   };
 }
-async function getDailyHistory(userId, months) {
-  const monthsBack = parseInt(months) || 12;
-  const startDate = new Date();
-  startDate.setMonth(startDate.getMonth() - monthsBack);
-  startDate.setHours(0, 0, 0, 0);
-  const logs = await prisma.habitLog.findMany({
-    where: {
-      user_id: userId,
-      log_date: {
-        gte: startDate,
-      },
-    },
-    orderBy: {
-      log_date: "asc",
-    },
-  });
-  const activeHabits = await prisma.habit.findMany({
-    where: {
-      user_id: userId,
-      status: HABIT_STATUS.ACTIVE,
-    },
-  });
-  const logsByDate = {};
-  logs.forEach((log) => {
-    const dateKey = new Date(log.log_date).toISOString().split("T")[0];
-    if (!logsByDate[dateKey]) {
-      logsByDate[dateKey] = [];
-    }
-    logsByDate[dateKey].push(log.habit_id);
-  });
+
+function history({ active, counts, today }, months) {
+  const start = new Date(today);
+  start.setUTCDate(1);
+  start.setUTCMonth(start.getUTCMonth() - months + 1);
   const dailyData = [];
-  const currentDate = new Date(startDate);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  while (currentDate <= today) {
-    const dateKey = currentDate.toISOString().split("T")[0];
-    const dayLogs = logsByDate[dateKey] || [];
-    const uniqueHabits = new Set(dayLogs);
-    const activeCount = activeHabits.length;
-    const completionRate =
-      activeCount > 0
-        ? Math.round((uniqueHabits.size / activeCount) * 100)
-        : 0;
+  for (let date = dayKey(start); date <= today; date = shift(date, 1)) {
+    const due = active.filter((h) => h.started <= date && dueOn(h.frequency, h.days, date));
+    const completed = due.filter((h) => h.days.includes(date)).length;
     dailyData.push({
-      date: dateKey,
-      completionRate,
-      completedHabits: uniqueHabits.size,
-      totalHabits: activeCount,
+      date,
+      count: counts.get(date) || 0,
+      completed,
+      total: due.length,
+      completionRate: percent(completed, due.length),
     });
-    currentDate.setDate(currentDate.getDate() + 1);
   }
-  return { dailyData };
+  return { today, dailyData };
 }
-async function getMonthlyStats(userId) {
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-  thirtyDaysAgo.setHours(0, 0, 0, 0);
-  const activeHabits = await prisma.habit.findMany({
-    where: {
-      user_id: userId,
-      status: HABIT_STATUS.ACTIVE,
-    },
-  });
-  const logs = await prisma.habitLog.findMany({
-    where: {
-      user_id: userId,
-      log_date: {
-        gte: thirtyDaysAgo,
-      },
-    },
-  });
-  const totalPossible = activeHabits.length * 30;
-  const totalCompleted = logs.length;
-  const completed =
-    totalPossible > 0 ? Math.round((totalCompleted / totalPossible) * 100) : 0;
-  const missed = 100 - completed;
-  return {
-    completed,
-    missed,
-    totalCompleted,
-    totalPossible,
-  };
-}
-async function getHabitPerformance(userId) {
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-  thirtyDaysAgo.setHours(0, 0, 0, 0);
-  const habits = await prisma.habit.findMany({
-    where: {
-      user_id: userId,
-      status: HABIT_STATUS.ACTIVE,
-    },
-  });
-  const logs = await prisma.habitLog.findMany({
-    where: {
-      user_id: userId,
-      log_date: {
-        gte: thirtyDaysAgo,
-      },
-    },
-  });
-  const habitCompletions = {};
-  logs.forEach((log) => {
-    habitCompletions[log.habit_id] = (habitCompletions[log.habit_id] || 0) + 1;
-  });
-  const performance = habits.map((habit) => {
-    const completions = habitCompletions[habit.habit_id] || 0;
-    const completionRate = Math.round((completions / 30) * 100);
+
+function statistics({ active, today }) {
+  const start = shift(today, -29);
+  const rows = active.map((h) => {
+    const from = h.started > start ? h.started : start;
+    const actual = h.days.filter((day) => day >= from && day <= today).length;
     return {
-      habit_id: habit.habit_id,
-      name: habit.name,
-      completions,
-      completionRate,
+      habit_id: h.habit_id,
+      name: h.name,
+      completions: actual,
+      ...streak(h.days, today, h.frequency),
+      ...performance(h, h.days, from, today),
     };
   });
-  performance.sort((a, b) => b.completionRate - a.completionRate);
-  return { performance };
+  const totalPossible = rows.reduce((sum, h) => sum + h.totalPossible, 0);
+  const totalCompleted = rows.reduce((sum, h) => sum + h.totalCompleted, 0);
+  const completed = percent(totalCompleted, totalPossible);
+  return {
+    today,
+    totalPossible,
+    totalCompleted,
+    completed,
+    missed: totalPossible ? 100 - completed : 0,
+    performance: rows,
+  };
 }
-async function deleteUserAccount(userId) {
-  const user = await prisma.users.findUnique({
-    where: { user_id: userId },
-  });
-  if (!user) {
-    throw new NotFoundError(ERROR_MESSAGES.USER_NOT_FOUND);
-  }
-  await prisma.$transaction(async (tx) => {
+
+async function deleteAccount(db, userId) {
+  return locked(db, [userId], async (tx) => {
+    const owned = await tx.habit.findMany({
+      where: { user_id: userId },
+      select: { habit_id: true },
+    });
+    const ids = owned.map((h) => h.habit_id);
+    const shares = await tx.sharedHabit.findMany({
+      where: { partner_id: userId },
+      select: { habit_id: true },
+    });
+    const dependents = await tx.habitLog.findMany({
+      where: { habit_id: { in: ids }, user_id: { not: userId } },
+      distinct: ['user_id'],
+      select: { user_id: true },
+    });
+    await tx.sharedHabit.deleteMany({
+      where: { OR: [{ owner_id: userId }, { partner_id: userId }, { habit_id: { in: ids } }] },
+    });
+    for (const link of shares) await updateSharedFlag(tx, link.habit_id);
+    await tx.friendship.deleteMany({ where: { OR: [{ friend_id: userId }, { user_id: userId }] } });
+    await tx.habitLog.deleteMany({
+      where: { OR: [{ user_id: userId }, { habit_id: { in: ids } }] },
+    });
+    for (const other of dependents) await syncScore(tx, other.user_id);
+    await tx.habit.deleteMany({ where: { user_id: userId } });
     await tx.userBadge.deleteMany({ where: { user_id: userId } });
     await tx.userScore.deleteMany({ where: { user_id: userId } });
-    await tx.sharedHabit.deleteMany({
-      where: {
-        OR: [{ owner_id: userId }, { partner_id: userId }],
-      },
-    });
-    await tx.friendship.deleteMany({
-      where: {
-        OR: [{ user_id: userId }, { friend_id: userId }],
-      },
-    });
-    await tx.habitLog.deleteMany({ where: { user_id: userId } });
-    await tx.habit.deleteMany({ where: { user_id: userId } });
     await tx.users.delete({ where: { user_id: userId } });
   });
 }
-async function getUserProfile(userId) {
-  const user = await prisma.users.findUnique({
-    where: { user_id: userId },
-    select: {
-      user_id: true,
-      name: true,
-      username: true,
-      email: true,
-      profile_picture_url: true,
-      created_at: true,
-    },
-  });
-  if (!user) {
-    throw new NotFoundError(ERROR_MESSAGES.USER_NOT_FOUND);
-  }
-  return user;
-}
-async function updateUserProfile(
-  userId,
-  { name, username, email, profile_picture_url }
-) {
-  if (email) {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      throw new BadRequestError(ERROR_MESSAGES.INVALID_EMAIL);
-    }
-    const existingEmailUser = await prisma.users.findFirst({
-      where: {
-        email,
-        user_id: { not: userId },
-      },
-    });
-    if (existingEmailUser) {
-      throw new ConflictError(ERROR_MESSAGES.EMAIL_IN_USE);
-    }
-  }
-  const formattedUsername = username ? formatUsername(username) : undefined;
-  if (formattedUsername) {
-    const existingUser = await prisma.users.findFirst({
-      where: {
-        username: formattedUsername,
-        user_id: { not: userId },
-      },
-    });
-    if (existingUser) {
-      throw new ConflictError(ERROR_MESSAGES.USERNAME_TAKEN);
-    }
-  }
-  const formattedName = name ? formatName(name) : undefined;
-  const updatedUser = await prisma.users.update({
-    where: { user_id: userId },
-    data: {
-      ...(formattedName && { name: formattedName }),
-      ...(formattedUsername && { username: formattedUsername }),
-      ...(email && { email }),
-      ...(profile_picture_url !== undefined && { profile_picture_url }),
-    },
-    select: {
-      user_id: true,
-      name: true,
-      username: true,
-      email: true,
-      profile_picture_url: true,
-      created_at: true,
-    },
-  });
-  return updatedUser;
-}
-async function uploadProfilePicture(userId, file) {
-  if (!file) {
-    throw new BadRequestError(ERROR_MESSAGES.NO_FILE_UPLOADED);
-  }
-  const base64Image = `data:${file.mimetype};base64,${file.buffer.toString(
-    "base64"
-  )}`;
-  const updatedUser = await prisma.users.update({
-    where: { user_id: userId },
-    data: {
-      profile_picture_url: base64Image,
-    },
-    select: {
-      user_id: true,
-      name: true,
-      username: true,
-      email: true,
-      profile_picture_url: true,
-      created_at: true,
-    },
-  });
-  return updatedUser.profile_picture_url;
-}
-module.exports = {
-  getUserSummary,
-  getDailyHistory,
-  getMonthlyStats,
-  getHabitPerformance,
-  deleteUserAccount,
-  getUserProfile,
-  updateUserProfile,
-  uploadProfilePicture,
-};
+module.exports = { activity, summary, history, statistics, deleteAccount };
