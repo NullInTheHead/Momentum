@@ -1,46 +1,27 @@
-require("dotenv").config();
-function validateEnv() {
-    const required = ["PORT", "DATABASE_URL", "JWT_SECRET"];
-    const missing = required.filter((key) => !process.env[key]);
-    if (missing.length > 0) {
-        throw new Error(
-            `Missing required environment variables: ${missing.join(", ")}`
-        );
-    }
+require('dotenv').config({ quiet: true });
+
+function configuration(env = process.env) {
+  const production = env.NODE_ENV === 'production' || env.RENDER === 'true';
+  const origins =
+    env.CORS_ORIGINS?.split(',')
+      .map((item) => item.trim())
+      .filter(Boolean) || [];
+  const defaults = production
+    ? ['https://momentum-pearl.vercel.app']
+    : [
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:4173',
+        'http://127.0.0.1:4173',
+      ];
+  return {
+    port: Number(env.PORT || 5000),
+    origins: new Set([...defaults, ...origins]),
+    production,
+    secret: env.JWT_SECRET || '',
+    proxyHops: env.RENDER === 'true' ? 1 : 0,
+    sessionSeconds: 3600,
+  };
 }
 
-
-validateEnv();
-//tester
-const config = {
-    env: process.env.NODE_ENV || "development",
-    port: parseInt(process.env.PORT, 10) || 3000,
-    database: {
-        url: process.env.DATABASE_URL,
-    },
-    jwt: {
-        secret: process.env.JWT_SECRET,
-        expiresIn: "1h",
-    },
-    cors: {
-        origins: process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(",") : [
-            "http://localhost:5173",
-            "https://momentum-pearl.vercel.app",
-        ],
-        credentials: true,
-    },
-    rateLimit: {
-        windowMs: 15 * 60 * 1000,
-        max: process.env.NODE_ENV === "production" ? 1000 : 1000,
-    },
-    rateLimitAuth: {
-        windowMs: 15 * 60 * 1000,
-        max: 5,
-    },
-    logging: {
-        level: process.env.LOG_LEVEL || "info",
-        format: process.env.LOG_FORMAT || "json",
-    },
-};
-Object.freeze(config);
-module.exports = config;
+module.exports = { configuration };

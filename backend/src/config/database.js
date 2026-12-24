@@ -1,57 +1,58 @@
-const { PrismaClient } = require("@prisma/client");
-const logger = require("../utils/logger");
-let prisma;
-function getPrismaClient() {
-    if (!prisma) {
-        prisma = new PrismaClient({
-            log: [
-                { level: "warn", emit: "event" },
-                { level: "error", emit: "event" },
-            ],
-        });
-        prisma.$on("warn", (e) => {
-            logger.warn("Prisma warning:", e);
-        });
-        prisma.$on("error", (e) => {
-            logger.error("Prisma error:", e);
-        });
-        logger.info("Prisma Client initialized");
-    }
-    return prisma;
+const { PrismaClient } = require('@prisma/client');
+
+const prisma = new PrismaClient();
+
+async function readiness(db, deadline = 3500) {
+  // Check the model columns the application actually reads. SELECT 1 alone
+  // would pass on a brand-new database without Momentum's migrations.
+  let timeout;
+  try {
+    return await Promise.race([
+      db
+        .$transaction([
+          db.users.findFirst({ select: { user_id: true, role: true, profile_picture_url: true } }),
+          db.habit.findFirst({ select: { goal: true, daily_deadline: true } }),
+          db.habitLog.findFirst({ select: { log_date: true } }),
+          db.sharedHabit.findFirst({ select: { id: true } }),
+          db.friendship.findFirst({ select: { id: true } }),
+          db.userScore.findFirst({ select: { id: true } }),
+        ])
+        .then(() => true),
+      new Promise((resolve) => {
+        timeout = setTimeout(() => resolve(false), deadline);
+      }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
-async function connectDatabase() {
+
+// Race-prone operations lock the relevant users in one order. Retry only
+// conflicts for transactions that contain database work exclusively.
+async function locked(db, ids, operation) {
+  const keys = [...new Set(ids)].sort((a, b) => a - b);
+  for (let attempt = 0; ; attempt++) {
     try {
-        const client = getPrismaClient();
-        await client.$connect();
-        logger.info("Database connected successfully");
-    } catch (error) {
-        logger.error("Failed to connect to database:", error);
-        throw error;
+      return await db.$transaction(
+        async (tx) => {
+          for (const key of keys) {
+            const rows =
+              await tx.$queryRaw`SELECT user_id FROM users WHERE user_id = ${key} FOR UPDATE`;
+            if (!rows.length) {
+              const { HttpError } = require('../utils/errors');
+              throw new HttpError(404, 'Account unavailable.');
+            }
+          }
+          return operation(tx);
+        },
+        { isolationLevel: 'Serializable', timeout: 12000 },
+      );
+    } catch (e) {
+      if (e.code !== 'P2034' || attempt >= 2) throw e;
     }
+  }
 }
-async function disconnectDatabase() {
-    try {
-        if (prisma) {
-            await prisma.$disconnect();
-            logger.info("Database disconnected");
-        }
-    } catch (error) {
-        logger.error("Error disconnecting from database:", error);
-        throw error;
-    }
-}
-function setupGracefulShutdown() {
-    const shutdown = async (signal) => {
-        logger.info(`${signal} received, closing database connection`);
-        await disconnectDatabase();
-        process.exit(0);
-    };
-    process.on("SIGINT", () => shutdown("SIGINT"));
-    process.on("SIGTERM", () => shutdown("SIGTERM"));
-}
-module.exports = {
-    getPrismaClient,
-    connectDatabase,
-    disconnectDatabase,
-    setupGracefulShutdown,
-};
+
+module.exports = { prisma, readiness, locked };

@@ -1,219 +1,163 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
-import { useToast } from "../context/ToastContext";
-import { signup } from "../utils/api";
-import { Sparkles } from "lucide-react";
+import { useState } from 'react';
+import { Navigate } from 'react-router-dom';
+import { ArrowRight, Check, Eye, EyeOff, Play, LoaderCircle } from 'lucide-react';
+import { useAction, useAuth } from '../context/hooks';
+import { Brand, ErrorNote } from '../components/common';
 
 export default function Login() {
-  const [mode, setMode] = useState("signin");
-  const [formValues, setFormValues] = useState({
-    email: "",
-    password: "",
-    username: "",
-    confirmPassword: "",
-  });
-});
-const [isSubmitting, setIsSubmitting] = useState(false);
+  const { user, notice, explore, authenticate } = useAuth();
+  const [signup, setSignup] = useState(false);
+  const [reveal, setReveal] = useState(false);
+  const action = useAction();
+  if (user) return <Navigate to="/dashboard" replace />;
 
-const { addToast } = useToast();
-const navigate = useNavigate();
-const isSignIn = mode === "signin";
-
-const handleChange = (e) => {
-  setFormValues((prev) => ({ ...prev, [e.target.name]: e.target.value }));
-};
-
-const handleSubmit = async (e) => {
-  e.preventDefault();
-
-  if (!isSignIn && formValues.password !== formValues.confirmPassword) {
-    addToast("Passwords do not match", "error");
-    return;
+  function submit(e) {
+    e.preventDefault();
+    const fields = Object.fromEntries(new FormData(e.currentTarget));
+    action.run(async () => {
+      if (signup && fields.password !== fields.confirm)
+        throw new Error('The passwords don’t match.');
+      delete fields.confirm;
+      await authenticate(signup ? 'signup' : 'login', fields);
+    });
   }
-
-  setIsSubmitting(true);
-  try {
-    if (isSignIn) {
-      const success = await loginUser(formValues.email, formValues.password);
-      if (success) {
-        addToast("Welcome back!", "success");
-        navigate("/dashboard");
-      } else {
-        addToast("Invalid email or password", "error");
-      }
-    } else {
-      await signup(formValues.email, formValues.password, formValues.username);
-      addToast("Account created! Please sign in.", "success");
-      setTimeout(() => setMode("signin"), 2000);
-    }
-  } catch (error) {
-    addToast(error.message || "An error occurred", "error");
-  } finally {
-    setIsSubmitting(false);
-  }
-};
-
-return (
-  <div className="min-h-screen bg-[#03010D] text-white">
-    <div className="mx-auto flex min-h-screen max-w-6xl flex-col gap-12 px-6 py-12 lg:flex-row lg:items-center lg:gap-16">
-      <section className="relative flex-1 overflow-hidden rounded-3xl bg-gradient-to-br from-[#150734] via-[#09031A] to-[#020109] p-10 shadow-[0_25px_80px_rgba(0,0,0,0.55)]">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(112,35,255,0.5),_transparent_55%)]" />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_bottom,_rgba(0,194,255,0.35),_transparent_60%)]" />
-
-        <div className="relative flex flex-col gap-10">
-          <div>
-            <div className="mb-6 flex items-center gap-3 text-lg font-semibold uppercase tracking-[0.3em] text-brand-blue">
-              <Sparkles className="h-9 w-9 text-brand-blue" />
-              Momentum
-            </div>
-            <div className="space-y-6">
-              <p className="text-4xl font-bold leading-tight text-white md:text-5xl">
-                Build Better Habits.{" "}
-                <span className="text-brand-blue">Stay Consistent.</span>{" "}
-                Track Your Momentum.
-              </p>
-              <p className="max-w-xl text-lg text-white/70">
-                Momentum transforms your daily routines into a rewarding experience. Gamify your progress,
-                unlock achievements, and build lasting habits with accountability partners.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid gap-6 text-white/80 sm:grid-cols-2">
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur">
-              <p className="text-sm tracking-wider text-brand-blue">FEATURE</p>
-              <h3 className="mt-2 text-xl font-semibold">Build Your Streak</h3>
-              <p className="mt-2 text-sm text-white/70">Earn rewards by showing up every day.</p>
-            </div>
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur">
-              <p className="text-sm tracking-wider text-brand-blue">FEATURE</p>
-              <h3 className="mt-2 text-xl font-semibold">Track Progress</h3>
-              <p className="mt-2 text-sm text-white/70">Visualize habits with rich analytics.</p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="w-full max-w-md">
-        <div className="rounded-[32px] border border-white/10 bg-card/70 p-8 shadow-[0_30px_60px_rgba(0,0,0,0.55)] backdrop-blur">
-          <div className="mb-8 flex gap-2 rounded-full bg-white/5 p-1">
-            <button
-              type="button"
-              className={`flex-1 rounded-full py-2 text-sm font-semibold transition-all ${isSignIn ? "bg-white text-black shadow" : "text-white/70"
-                }`}
-              onClick={() => setMode("signin")}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              className={`flex-1 rounded-full py-2 text-sm font-semibold transition-all ${!isSignIn ? "bg-white text-black shadow" : "text-white/70"
-                }`}
-              onClick={() => setMode("signup")}
-            >
-              Sign Up
-            </button>
-          </div>
-
-          <div className="mb-6 space-y-1">
-            <p className="text-2xl font-semibold">
-              {isSignIn ? "Welcome Back" : "Join the Momentum"}
-            </p>
-            <p className="text-sm text-white/70">
-              {isSignIn
-                ? "Continue your habit-building journey"
-                : "Start tracking your progress today"}
-            </p>
-          </div>
-
-          <form className="space-y-4" onSubmit={handleSubmit}>
-            {!isSignIn && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-white/90" htmlFor="username">
-                  Full Name
-                </label>
+  return (
+    <main className="entry">
+      <section className="login-form">
+        <Brand />
+        <div className="login-inner">
+          <h1>{signup ? 'Start a routine' : 'Welcome back'}</h1>
+          <p>
+            {signup
+              ? 'Create a free account to save your habits.'
+              : 'Sign in to pick up where you left off.'}
+          </p>
+          <form onSubmit={submit} key={String(signup)}>
+            {signup && (
+              <label>
+                Username
                 <input
-                  type="text"
-                  id="username"
+                  autoComplete="username"
                   name="username"
-                  placeholder="Enter your full name"
-                  value={formValues.username}
-                  onChange={handleChange}
-                  className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-white placeholder:text-white/40 focus:border-brand-blue focus:outline-none focus:ring-2 focus:ring-brand-blue/40"
                   required
+                  minLength={3}
+                  maxLength={30}
+                  pattern="[A-Za-z0-9_]{3,30}"
+                  placeholder="alex_rivera"
+                  title="Use 3 to 30 letters, digits or underscores"
                 />
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-white/90" htmlFor="email">
-                Email Address
               </label>
+            )}
+            <label>
+              Email address
               <input
                 type="email"
-                id="email"
                 name="email"
                 placeholder="you@example.com"
-                value={formValues.email}
-                onChange={handleChange}
-                className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-white placeholder:text-white/40 focus:border-brand-blue focus:outline-none focus:ring-2 focus:ring-brand-blue/40"
+                autoComplete="email"
                 required
+                maxLength={191}
               />
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-white/90" htmlFor="password">
-                Password
-              </label>
-              <input
-                type="password"
-                id="password"
-                name="password"
-                placeholder="Enter your password"
-                value={formValues.password}
-                onChange={handleChange}
-                className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-white placeholder:text-white/40 focus:border-brand-blue focus:outline-none focus:ring-2 focus:ring-brand-blue/40"
-                required
-              />
-            </div>
-
-            {!isSignIn && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-white/90" htmlFor="confirmPassword">
-                  Confirm Password
-                </label>
+            </label>
+            <label>
+              Password
+              <span className="password">
                 <input
-                  type="password"
-                  id="confirmPassword"
-                  name="confirmPassword"
-                  placeholder="Confirm your password"
-                  value={formValues.confirmPassword}
-                  onChange={handleChange}
-                  className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-white placeholder:text-white/40 focus:border-brand-blue focus:outline-none focus:ring-2 focus:ring-brand-blue/40"
+                  name="password"
+                  type={reveal ? 'text' : 'password'}
+                  placeholder={signup ? 'At least 8 characters' : 'Enter your password'}
+                  autoComplete={signup ? 'new-password' : 'current-password'}
+                  minLength={signup ? 8 : 1}
+                  maxLength={72}
                   required
                 />
-              </div>
+                <button
+                  type="button"
+                  aria-label={reveal ? 'Hide password' : 'Show password'}
+                  onClick={() => setReveal((v) => !v)}
+                >
+                  {reveal ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </span>
+            </label>
+            {signup && (
+              <label>
+                Confirm password
+                <input
+                  type={reveal ? 'text' : 'password'}
+                  name="confirm"
+                  autoComplete="new-password"
+                  placeholder="Repeat your password"
+                  required
+                />
+              </label>
             )}
-
-
-
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="mt-2 w-full rounded-2xl bg-gradient-to-r from-brand-blue to-brand-purple py-3 text-lg font-semibold text-black shadow-lg shadow-brand-blue/40 transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
-            >
-              {isSubmitting ? "Please wait..." : isSignIn ? "Sign In" : "Create Account"}
+            <button className="btn wide" disabled={action.busy}>
+              {action.busy ? (
+                <>
+                  <LoaderCircle size={18} className="spin" />
+                  Connecting…
+                </>
+              ) : (
+                <>
+                  {signup ? 'Create account' : 'Sign in'}
+                  <ArrowRight size={19} />
+                </>
+              )}
             </button>
-
-            <p className="text-center text-xs text-white/40">
-              By continuing, you agree to our Terms of Service and Privacy Policy.
-            </p>
+            <ErrorNote message={action.error || (!action.busy && notice)} />
           </form>
+          <p className="switch">
+            {signup ? 'Already a member?' : 'New to Momentum?'}{' '}
+            <button
+              className="text-btn"
+              disabled={action.busy}
+              onClick={() => {
+                action.clear();
+                setSignup((s) => !s);
+                setReveal(false);
+              }}
+            >
+              {signup ? 'Sign in' : 'Create an account'}
+            </button>
+          </p>
+          <div className="divider">or</div>
+          <button className="btn outline wide" onClick={explore} disabled={action.busy}>
+            <Play size={16} />
+            Explore the demo
+          </button>
+          <p className="small centered">Sample habits, no account needed.</p>
         </div>
       </section>
-    </div>
-  </div>
-);
+      <aside className="login-art" aria-label="Momentum habit tracking illustration">
+        <div className="art-copy">
+          <span className="art-kicker">
+            <i />
+            One day at a time
+          </span>
+          <h2>
+            Small steps.
+            <br />
+            Lasting habits.
+          </h2>
+        </div>
+        <div className="sample-strip" aria-hidden="true">
+          <div className="row between">
+            <strong>Morning walk</strong>
+            <span>5 day streak</span>
+          </div>
+          <div className="sample-days">
+            {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+              <div key={i}>
+                <span>{d}</span>
+                <i className={i < 5 ? 'done' : ''}>
+                  {i < 5 && <Check strokeWidth={2.8} size={16} />}
+                </i>
+              </div>
+            ))}
+          </div>
+        </div>
+      </aside>
+    </main>
+  );
 }
-

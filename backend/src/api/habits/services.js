@@ -1,227 +1,95 @@
-const { getPrismaClient } = require("../../config/database");
-const { calculateStreak } = require("../../utils/streakCalculator");
-const { NotFoundError } = require("../../utils/errors");
-const {
-  ERROR_MESSAGES,
-  HABIT_STATUS,
-  PAGINATION,
-  DATE_CONSTANTS,
-} = require("../../config/constants");
-const prisma = getPrismaClient();
-async function createHabit({
-  userId,
-  name,
-  frequency,
-  daily_deadline,
-  goal,
-  is_shared,
-}) {
-  const habit = await prisma.habit.create({
-    data: {
-      user_id: userId,
-      name,
-      frequency,
-      daily_deadline: daily_deadline || null,
-      goal: goal || null,
-      is_shared: is_shared || false,
-      status: HABIT_STATUS.ACTIVE,
-    },
-  });
-  return habit;
-}
-async function getHabits({
-  userId,
-  page,
-  limit,
-  status,
-  search,
-  sortBy,
-  sortOrder,
-}) {
-  const pageNum = parseInt(page) || PAGINATION.DEFAULT_PAGE;
-  const limitNum = Math.min(
-    parseInt(limit) || PAGINATION.DEFAULT_LIMIT,
-    PAGINATION.MAX_LIMIT
-  );
-  const skip = (pageNum - 1) * limitNum;
-  const where = {
-    user_id: userId,
-    ...(status && { status }),
-    ...(search && { name: { contains: search } }),
-  };
-  const [habits, total] = await Promise.all([
-    prisma.habit.findMany({
-      where,
-      skip,
-      take: limitNum,
-      orderBy: { [sortBy]: sortOrder },
-    }),
-    prisma.habit.count({ where }),
-  ]);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const habitIds = habits.map((h) => h.habit_id);
-  const oneYearAgo = new Date();
-  oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+const { requireFound } = require('../../utils/errors');
+const { dayKey, dueOn, daysInWeek, weeklyTarget } = require('../../utils/calendar');
+const { streak } = require('../../utils/streakCalculator');
 
-  const [allLogs, todayLogs] = await Promise.all([
-    prisma.habitLog.findMany({
-      where: {
-        habit_id: { in: habitIds },
-        user_id: userId,
-        log_date: {
-          gte: oneYearAgo,
-        },
-      },
-      orderBy: { log_date: "desc" },
-    }),
-    prisma.habitLog.findMany({
-      where: {
-        habit_id: { in: habitIds },
-        user_id: userId,
-        log_date: {
-          gte: today,
-          lt: new Date(today.getTime() + DATE_CONSTANTS.MS_PER_DAY),
-        },
-      },
-    }),
-  ]);
-  const logsByHabit = {};
-  allLogs.forEach((log) => {
-    if (!logsByHabit[log.habit_id]) {
-      logsByHabit[log.habit_id] = [];
-    }
-    logsByHabit[log.habit_id].push(log);
-  });
-  const todayLogSet = new Set(todayLogs.map((log) => log.habit_id));
-  const habitsWithStreaks = habits.map((habit) => {
-    const logs = logsByHabit[habit.habit_id] || [];
-    const streaks = calculateStreak(logs);
-    return {
-      ...habit,
-      ...streaks,
-      todayCompleted: todayLogSet.has(habit.habit_id),
-    };
-  });
+function pair(a, b) {
   return {
-    habits: habitsWithStreaks,
-    pagination: {
-      page: pageNum,
-      limit: limitNum,
-      total,
-      totalPages: Math.ceil(total / limitNum),
-    },
+    OR: [
+      { user_id: a, friend_id: b },
+      { user_id: b, friend_id: a },
+    ],
   };
 }
-async function getHabitById({ habitId, userId }) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const logs = await prisma.habitLog.findMany({
-    where: {
-      habit_id: habit.habit_id,
-      user_id: userId,
-    },
-    orderBy: { log_date: "desc" },
-  });
-  const streaks = calculateStreak(logs);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const todayLog = await prisma.habitLog.findFirst({
-    where: {
-      habit_id: habit.habit_id,
-      user_id: userId,
-      log_date: {
-        gte: today,
-        lt: new Date(today.getTime() + DATE_CONSTANTS.MS_PER_DAY),
-      },
-    },
-  });
-  return { ...habit, ...streaks, todayCompleted: !!todayLog };
+
+async function accepted(tx, a, b) {
+  return requireFound(
+    await tx.friendship.findFirst({ where: { ...pair(a, b), status: 'ACCEPTED' } }),
+    'Friendship unavailable.',
+  );
 }
-async function updateHabit({
-  habitId,
-  userId,
-  name,
-  frequency,
-  daily_deadline,
-  goal,
-  is_shared,
-}) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
-  });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const updated = await prisma.habit.update({
-    where: { habit_id: parseInt(habitId) },
-    data: {
-      ...(name && { name }),
-      ...(frequency && { frequency }),
-      ...(daily_deadline !== undefined && {
-        daily_deadline: daily_deadline || null,
-      }),
-      ...(goal !== undefined && { goal: goal || null }),
-      ...(is_shared !== undefined && { is_shared }),
-    },
-  });
-  return updated;
+
+async function owned(tx, userId, habitId) {
+  return requireFound(
+    await tx.habit.findFirst({ where: { habit_id: habitId, user_id: userId } }),
+    'Habit unavailable.',
+  );
 }
-async function archiveHabit({ habitId, userId, status }) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
+
+async function accessible(tx, userId, habitId) {
+  const habit = requireFound(
+    await tx.habit.findUnique({ where: { habit_id: habitId } }),
+    'Habit unavailable.',
+  );
+  if (habit.user_id === userId) return habit;
+  const link = await tx.sharedHabit.findFirst({
+    where: { habit_id: habitId, owner_id: habit.user_id, partner_id: userId },
   });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  const newStatus =
-    status ||
-    (habit.status === HABIT_STATUS.ACTIVE
-      ? HABIT_STATUS.ARCHIVED
-      : HABIT_STATUS.ACTIVE);
-  const updated = await prisma.habit.update({
-    where: { habit_id: parseInt(habitId) },
-    data: { status: newStatus },
-  });
-  return updated;
+  requireFound(link && habit.status === 'active', 'Habit unavailable.');
+  await accepted(tx, userId, habit.user_id);
+  // Owners' goals and personal deadlines stay private, even for partners.
+  const { habit_id, user_id, name, frequency, status, created_at } = habit;
+  return { habit_id, user_id, name, frequency, status, created_at, partnerHabit: true };
 }
-async function deleteHabit({ habitId, userId }) {
-  const habit = await prisma.habit.findFirst({
-    where: {
-      habit_id: parseInt(habitId),
-      user_id: userId,
-    },
+
+async function logsByHabit(tx, userId, ids) {
+  const byId = new Map(ids.map((id) => [id, []]));
+  if (!ids.length) return byId;
+  const rows = await tx.habitLog.findMany({
+    where: { user_id: userId, habit_id: { in: ids } },
+    select: { log_id: true, habit_id: true, log_date: true },
+    orderBy: { log_date: 'desc' },
   });
-  if (!habit) {
-    throw new NotFoundError(ERROR_MESSAGES.HABIT_NOT_FOUND);
-  }
-  await prisma.$transaction([
-    prisma.habitLog.deleteMany({
-      where: { habit_id: parseInt(habitId) },
-    }),
-    prisma.habit.delete({
-      where: { habit_id: parseInt(habitId) },
-    }),
-  ]);
+  for (const row of rows) byId.get(row.habit_id).push(row);
+  return byId;
 }
+
+function progress(habit, logs, today) {
+  const days = [...new Set(logs.map((log) => dayKey(log.log_date)))];
+  const todayLog = logs.find((log) => dayKey(log.log_date) === today);
+  return {
+    ...habit,
+    ...streak(days, today, habit.frequency),
+    todayCompleted: Boolean(todayLog),
+    todayLogId: todayLog?.log_id ?? null,
+    dueToday: habit.status === 'active' && dueOn(habit.frequency, days, today),
+    weekCount: daysInWeek(days, today),
+    weekTarget: weeklyTarget(habit.frequency),
+    lastCompletion: days[0] ?? null,
+    totalCheckIns: days.length,
+  };
+}
+
+async function withProgress(tx, userId, habits, today) {
+  const grouped = await logsByHabit(
+    tx,
+    userId,
+    habits.map((h) => h.habit_id),
+  );
+  return habits.map((habit) => progress(habit, grouped.get(habit.habit_id), today));
+}
+
+async function updateSharedFlag(tx, habitId) {
+  const count = await tx.sharedHabit.count({ where: { habit_id: habitId } });
+  await tx.habit.updateMany({ where: { habit_id: habitId }, data: { is_shared: count > 0 } });
+}
+
 module.exports = {
-  createHabit,
-  getHabits,
-  getHabitById,
-  updateHabit,
-  archiveHabit,
-  deleteHabit,
+  pair,
+  accepted,
+  owned,
+  accessible,
+  logsByHabit,
+  progress,
+  withProgress,
+  updateSharedFlag,
 };

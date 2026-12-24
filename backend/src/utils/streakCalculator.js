@@ -1,87 +1,44 @@
-const { DATE_CONSTANTS } = require("../config/constants");
-function calculateStreak(logs) {
-    if (!logs || logs.length === 0) {
-        return { current: 0, longest: 0 };
-    }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayLog = logs.find((log) => {
-        const logDate = new Date(log.log_date);
-        logDate.setHours(0, 0, 0, 0);
-        return logDate.getTime() === today.getTime();
-    });
-    let checkDate = todayLog
-        ? today
-        : new Date(today.getTime() - DATE_CONSTANTS.MS_PER_DAY);
-    let currentStreak = 0;
-    let longestStreak = 0;
-    let tempStreak = 0;
-    for (const log of logs) {
-        const logDate = new Date(log.log_date);
-        logDate.setHours(0, 0, 0, 0);
-        if (logDate.getTime() === checkDate.getTime()) {
-            tempStreak++;
-            checkDate = new Date(checkDate.getTime() - DATE_CONSTANTS.MS_PER_DAY);
-        } else {
-            if (tempStreak > longestStreak) {
-                longestStreak = tempStreak;
-            }
-            tempStreak = 0;
-            break;
-        }
-    }
-    if (tempStreak > longestStreak) {
-        longestStreak = tempStreak;
-    }
-    currentStreak = todayLog ? tempStreak : 0;
-    tempStreak = 0;
-    let prevDate = null;
-    for (const log of logs) {
-        const logDate = new Date(log.log_date);
-        logDate.setHours(0, 0, 0, 0);
-        if (!prevDate || logDate.getTime() === prevDate - DATE_CONSTANTS.MS_PER_DAY) {
-            tempStreak++;
-        } else {
-            if (tempStreak > longestStreak) {
-                longestStreak = tempStreak;
-            }
-            tempStreak = 1;
-        }
-        prevDate = logDate.getTime();
-    }
-    if (tempStreak > longestStreak) {
-        longestStreak = tempStreak;
-    }
-    return { current: currentStreak, longest: longestStreak };
+const { dayKey, shift, weekOf, weeklyTarget, isScheduled } = require('./calendar');
+
+function previousDue(day, frequency) {
+  if (weeklyTarget(frequency)) return shift(day, -7);
+  do {
+    day = shift(day, -1);
+  } while (!isScheduled(day, frequency));
+  return day;
 }
-function calculateCurrentStreak(logs) {
-    if (!logs || logs.length === 0) {
-        return 0;
-    }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayLog = logs.find((log) => {
-        const logDate = new Date(log.log_date);
-        logDate.setHours(0, 0, 0, 0);
-        return logDate.getTime() === today.getTime();
-    });
-    let checkDate = todayLog
-        ? today
-        : new Date(today.getTime() - DATE_CONSTANTS.MS_PER_DAY);
-    let currentStreak = 0;
-    for (const log of logs) {
-        const logDate = new Date(log.log_date);
-        logDate.setHours(0, 0, 0, 0);
-        if (logDate.getTime() === checkDate.getTime()) {
-            currentStreak++;
-            checkDate = new Date(checkDate.getTime() - DATE_CONSTANTS.MS_PER_DAY);
-        } else {
-            break;
-        }
-    }
-    return currentStreak;
+
+// Consecutive scheduled days, or completed Monday-Sunday targets for flexible habits.
+// A still-open period can extend the run. It does not erase yesterday's progress.
+function streak(days, today, frequency = 'daily') {
+  const target = weeklyTarget(frequency);
+  const periods = new Map();
+  for (const day of new Set(days)) {
+    if (day > today || !isScheduled(day, frequency)) continue;
+    const period = target ? weekOf(day) : day;
+    periods.set(period, (periods.get(period) || 0) + 1);
+  }
+
+  let end,
+    run = 0,
+    longest = 0;
+  for (const period of [...periods.keys()].sort()) {
+    if (periods.get(period) < target) continue;
+    run = previousDue(period, frequency) === end ? run + 1 : 1;
+    end = period;
+    longest = Math.max(longest, run);
+  }
+  const now = target ? weekOf(today) : today;
+  const stillOpen = end === now || end === previousDue(now, frequency);
+  return { current: stillOpen ? run : 0, longest, unit: target ? 'weeks' : 'days' };
 }
-module.exports = {
-    calculateStreak,
-    calculateCurrentStreak,
-};
+
+function calculateStreak(logs, today = dayKey(new Date()), frequency) {
+  return streak(
+    logs.map((log) => dayKey(new Date(log.log_date))),
+    today,
+    frequency,
+  );
+}
+
+module.exports = { streak, calculateStreak };

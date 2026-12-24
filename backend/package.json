@@ -6,13 +6,15 @@
   "author": "Niharika",
   "main": "src/server.js",
   "scripts": {
-    "test": "jest --runInBand",
+    "test": "node --test test/*.test.js",
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js",
+    "dev": "node --watch src/server.js",
     "build": "prisma generate",
     "seed": "node src/scripts/seed.js",
-    "seed:demo": "node src/scripts/seed-demo-complete.js",
-    "verify:demo": "node src/scripts/verify-demo-account.js"
+    "seed:demo": "node src/scripts/seed.js",
+    "test:integration": "node --test --test-concurrency=1 test/integration/*.test.js",
+    "lint": "eslint src test",
+    "migrate": "prisma migrate deploy"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",
@@ -27,17 +29,23 @@
     "joi": "^18.0.2",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.0.2",
-    "mysql2": "^3.15.3",
     "prisma": "^6.19.0",
-    "winston": "^3.18.3"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "@jest/globals": "^30.2.0",
-    "@types/jest": "^30.0.0",
-    "fast-check": "^4.3.0",
-    "jest": "^30.2.0",
-    "jest-environment-node": "^30.2.0",
-    "nodemon": "^3.1.11",
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^16.5.0",
+    "prettier": "^3.10.3",
     "supertest": "^7.1.4"
+  },
+  "engines": {
+    "node": "^22.13 || ^24"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6",
+      "deepmerge-ts": "8.0.3"
+    }
   }
 }

@@ -1,68 +1,81 @@
-import { createContext, useContext, useState, useEffect } from "react";
-import api from "../api/axios";
+import { useEffect, useState, useRef } from 'react';
+import { AuthContext } from './hooks';
+import { account, realApi } from '../utils/api';
+import { demoUser, demoApi, demoActive, startDemo, endDemo } from '../utils/demo';
 
-const AuthContext = createContext(null);
-
-export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [loading, setLoading] = useState(true);
-
-  const checkAuth = async () => {
-    try {
-      const { data } = await api.get("/auth/me");
-      if (data.success && data.user) {
-        setUser(data.user);
-        setIsAuthenticated(true);
-      } else {
-        setUser(null);
-        setIsAuthenticated(false);
-      }
-    } catch (error) {
-      setUser(null);
-      setIsAuthenticated(false);
-    } finally {
-      setLoading(false);
-    }
-  };
-
+export function AuthProvider({ children }) {
+  const [demo, setDemo] = useState(demoActive);
+  const [user, setUser] = useState(() => (demo ? demoUser : null));
+  const [loading, setLoading] = useState(!demo);
+  const [notice, setNotice] = useState('');
+  const revision = useRef(0);
   useEffect(() => {
-    checkAuth();
+    let mounted = true;
+    const id = revision.current;
+    const valid = () => mounted && id === revision.current;
+    if (!demoActive())
+      account
+        .me()
+        .then(({ user }) => {
+          if (valid()) setUser(user);
+        })
+        .catch((e) => {
+          if (valid() && e.status !== 401) setNotice(e.message);
+        })
+        .finally(() => {
+          if (valid()) setLoading(false);
+        });
+    function expired() {
+      if (demoActive()) return;
+      revision.current++;
+      setNotice('Your session ended. Sign in to continue.');
+      setUser(null);
+    }
+    window.addEventListener('session-ended', expired);
+    return () => {
+      mounted = false;
+      window.removeEventListener('session-ended', expired);
+    };
   }, []);
 
-  const login = async (email, password) => {
-    const { data } = await api.post("/auth/login", { email, password });
-    if (data.success) {
-      setUser(data.user);
-      setIsAuthenticated(true);
-      return true;
-    }
-    return false;
-  };
-
-  const logout = async () => {
-    try {
-      await api.post("/auth/logout");
-    } catch (error) {
-      console.error("Logout failed:", error);
-    }
+  function explore() {
+    revision.current++;
+    startDemo();
+    setDemo(true);
+    setUser(demoUser);
+    setNotice('');
+    setLoading(false);
+  }
+  async function authenticate(mode, fields) {
+    revision.current++;
+    setNotice('');
+    setLoading(false);
+    const { user } = await account.authenticate(mode, fields);
+    setUser(user);
+  }
+  async function leave(deleted = false) {
+    if (demo) endDemo();
+    else if (!deleted) await account.logout();
+    revision.current++;
+    setDemo(false);
     setUser(null);
-    setIsAuthenticated(false);
-  };
-
+    setNotice('');
+  }
   return (
-    <AuthContext.Provider value={{ isAuthenticated, user, login, logout, checkAuth, loading }}>
-      {!loading && children}
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        notice,
+        demo,
+        explore,
+        authenticate,
+        leave,
+        setUser,
+        api: demo ? demoApi : realApi,
+      }}
+    >
+      {children}
     </AuthContext.Provider>
   );
-};
-
-export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within AuthProvider");
-  }
-  return context;
-};
-
-
+}
