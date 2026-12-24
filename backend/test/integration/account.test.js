@@ -4,20 +4,8 @@ const { randomBytes } = require('node:crypto');
 const request = require('supertest');
 const sharp = require('sharp');
 
-const target = new URL(process.env.TEST_DATABASE_URL || 'about:blank');
-if (
-  target.protocol !== 'mysql:' ||
-  !['localhost', '127.0.0.1'].includes(target.hostname) ||
-  target.pathname !== '/momentum_test' ||
-  target.search ||
-  target.hash ||
-  process.env.NODE_ENV === 'production'
-) {
-  throw new Error(
-    'Set TEST_DATABASE_URL to a dedicated loopback MySQL database named momentum_test.',
-  );
-}
-process.env.DATABASE_URL = target.href;
+const { testDatabaseUrl } = require('../../src/scripts/test-database');
+process.env.DATABASE_URL = testDatabaseUrl();
 process.env.JWT_SECRET = randomBytes(32).toString('hex');
 process.env.NODE_ENV = 'test';
 const { createApp } = require('../../src/app');
@@ -81,7 +69,10 @@ test('signup, session recovery, logout replay, login and profile verification', 
     .post('/api/auth/login')
     .send({ email: user.email, password: 'incorrect' })
     .expect(401);
-  const login = await agent.post('/auth/login').send({ email: user.email, password }).expect(200);
+  const login = await agent
+    .post('/auth/login')
+    .send({ email: user.email.toUpperCase(), password })
+    .expect(200);
   assert.ok(!('token' in login.body));
   assert.match(login.headers['set-cookie'][0], /HttpOnly/);
   await agent.put('/api/user/profile').send({ role: 'ADMIN' }).expect(400);
@@ -127,7 +118,9 @@ test('validation, paging, editing, archive and calendar boundaries', async () =>
   const path = '/api/habits/' + id;
   const update = await api.put(path).send({ name: 'Stretch' }).expect(200);
   assert.equal(update.body.habit.goal, 'private target');
-  assert.equal((await api.get('/api/habits?search=Stre&limit=1')).body.pagination.total, 1);
+  assert.equal((await api.get('/api/habits?search=sTre&limit=1')).body.pagination.total, 1);
+  assert.equal((await api.get('/api/habits?search=%25')).body.pagination.total, 0);
+  assert.equal((await api.get('/api/habits?search=_')).body.pagination.total, 0);
   await api.put(path).send({ goal: null, daily_deadline: null }).expect(200);
   for (const day of [
     '2026-02-30',
@@ -285,4 +278,53 @@ test('archive revokes access and account deletion cleans dependent rows transact
   await a.agent.get('/api/auth/me').expect(401);
   assert.equal((await b.agent.get('/api/user/summary')).body.score, 0);
   assert.deepEqual((await b.agent.get('/api/friends')).body.friends, []);
+});
+
+test('PostgreSQL rejects an invented owner, reversed friendship and duplicate calendar day', async () => {
+  const a = await participant();
+  const b = await participant();
+  const c = await participant();
+  const habit_id = await habit(a);
+  await connect(a, b);
+  await assert.rejects(
+    prisma.sharedHabit.create({ data: { habit_id, owner_id: c.user.id, partner_id: b.user.id } }),
+    { code: 'P2003' },
+  );
+  await assert.rejects(
+    prisma.friendship.create({ data: { user_id: b.user.id, friend_id: a.user.id } }),
+    { code: 'P2002' },
+  );
+  const data = { habit_id, user_id: a.user.id, log_date: new Date('2026-01-01T00:00:00Z') };
+  await prisma.habitLog.create({ data });
+  await assert.rejects(
+    prisma.habitLog.create({ data: { ...data, log_date: new Date('2026-01-01T23:59:59Z') } }),
+    { code: 'P2002' },
+  );
+});
+
+test('registration and partner lookup preserve case-normalized identity', async () => {
+  const a = await participant();
+  const b = await participant();
+  const upper = a.user.username.toUpperCase();
+  await client()
+    .post('/api/auth/signup')
+    .send({
+      username: upper,
+      email: 'second' + a.user.email,
+      password,
+    })
+    .expect(409);
+  await client()
+    .post('/api/auth/signup')
+    .send({
+      username: 'second' + a.user.username,
+      email: a.user.email.toUpperCase(),
+      password,
+    })
+    .expect(409);
+  const result = await b.agent.post('/api/friends/search').send({ username: upper }).expect(200);
+  assert.deepEqual(
+    result.body.users.map((u) => u.user_id),
+    [a.user.id],
+  );
 });

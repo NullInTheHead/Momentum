@@ -4,11 +4,12 @@ import { defineConfig } from '@playwright/test';
 
 const target = new URL(process.env.TEST_DATABASE_URL || 'about:blank');
 if (
-  target.protocol !== 'mysql:' ||
+  target.protocol !== 'postgresql:' ||
   !['127.0.0.1', 'localhost'].includes(target.hostname) ||
   target.pathname !== '/momentum_test' ||
   target.search ||
   target.hash ||
+  process.env.RENDER === 'true' ||
   process.env.NODE_ENV === 'production'
 ) {
   throw new Error('Use a dedicated local TEST_DATABASE_URL ending in /momentum_test.');

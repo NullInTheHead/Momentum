@@ -17,16 +17,16 @@ A habit tracker for people who want a personal routine and an occasional nudge f
 | [React, Vite and React Router](frontend/src/App.jsx) | Daily list, check-in history, thirty-day targets, draggable habit constellation, profiles and sharing |
 | [HTTP client](frontend/src/api/axios.js) | Same-origin requests under `/api`, browser time zone and session expiry handling |
 | [Express 5](backend/src/app.js) | Origin checks, session cookies, validation, authorization, rate limits and readiness |
-| [Prisma and MySQL](backend/prisma/schema.prisma) | Unique check-ins, partner links, transactions and a points ledger |
+| [Prisma and PostgreSQL](backend/prisma/schema.prisma) | Unique check-ins, partner links, transactions and a points ledger |
 | [Playwright](frontend/e2e/app.spec.js) | Tests a production build with two independent account sessions and an offline mobile tour |
 
 ## Run locally
 
-Use Node 24 or Node 22.13+, npm and an **empty** MySQL 8.4+ development database. The two packages have separate lockfiles. The following commands use a POSIX shell.
+Use Node 24 or Node 22.13+, npm and an **empty** PostgreSQL 17+ development database. The two packages have separate lockfiles. The following commands use a POSIX shell.
 
 ### API
 
-Create an empty database named `momentum` and a local MySQL user with privileges limited to it. Set the connection URL in `backend/.env`. URL-encode any special characters in the credentials.
+Create an empty database named `momentum` and a local PostgreSQL user with privileges limited to it. Set the connection URL in `backend/.env`. URL-encode any special characters in the credentials.
 
 ```sh
 cd backend
@@ -61,9 +61,11 @@ Open [localhost:5173](http://localhost:5173). Vite proxies `/api` to port 5000. 
 
 ## How the data stays consistent
 
+The API normalizes usernames and emails to lowercase before PostgreSQL's case-sensitive equality checks. Habit-name search is case-insensitive and treats wildcard characters as ordinary text. Database foreign keys tie each share to the actual habit owner. A unique index prevents two simultaneous invitations from creating two friendships, even in opposite directions. The API separately checks consent and visibility on every request.
+
 ### Check-ins and progress
 
-- The browser sends its IANA time zone in `X-Time-Zone`. The API uses UTC if omitted. A check-in's date is a civil day, stored as UTC midnight. Its creation timestamp is separate. Calendar operations work on day keys, avoiding an assumed 24-hour local day across daylight-saving boundaries.
+- The browser sends its IANA time zone in `X-Time-Zone`. The API uses UTC if omitted. A check-in's date is a civil day, stored as a PostgreSQL `date`. Prisma represents it at UTC midnight in JavaScript. Actual event times use `timestamptz`. Calendar operations work on day keys, avoiding an assumed 24-hour local day across daylight-saving boundaries.
 - Check-ins use [a transaction](backend/src/api/logs/services.js) and the unique key on habit, participant and day. A duplicate returns 409. Dates before the habit started, future dates, rest days and archived habits are rejected.
 - Daily, weekday and weekend streaks count consecutive scheduled dates. A pending day keeps the previous run alive. Flexible goals count consecutive weeks with three or five distinct check-ins. Weeks begin Monday. A completed weekly target stops appearing as due the next day. The account-level streak counts consecutive calendar days with any activity.
 - A check-in earns ten points. Completing all due personal habits adds a single 50-point bonus to one entry for that day. Changing that day's logs reconciles the bonus and score in the same transaction. A level is 1,000 points. Partner activity never completes your personal goal.
@@ -77,17 +79,17 @@ Matching habits appear only after the other person has shared theirs. Sharing yo
 
 ## Tests
 
-Read [the CI workflow](.github/workflows/ci.yml) for the full sequence. CI migrates a fresh MySQL service before testing the API and web client.
+Read [the CI workflow](.github/workflows/ci.yml) for the full sequence. CI migrates a fresh PostgreSQL 17 service and checks for Prisma schema drift before testing the API and web client. The database tests separately exercise constraints that only appear in SQL.
 
 ```sh
 (cd backend && npm run lint && npm test)
 (cd frontend && npm run lint && npm test && npm run build)
 ```
 
-For integration tests, create a separate disposable MySQL database named `momentum_test`. Set `TEST_DATABASE_URL` to its local connection string. The tests reject a remote URL, a different database name, connection-string overrides and production mode.
+For integration tests, create a separate disposable PostgreSQL database named `momentum_test`. Export `TEST_DATABASE_URL` in your shell using a URL of the form `postgresql://fixture:password@127.0.0.1:5432/momentum_test`. The guarded migration command explicitly overrides any development `DATABASE_URL`. The tests reject a remote URL, a different database name, connection-string overrides and production mode.
 
 ```sh
-(cd backend && DATABASE_URL="$TEST_DATABASE_URL" npm run migrate)
+(cd backend && npm run migrate:test)
 (cd backend && npm run test:integration)
 (cd frontend && npx playwright install chromium && npm run test:e2e)
 ```
@@ -99,5 +101,11 @@ Browser tests start their own API and preview server on loopback ports 46171 and
 - **Vercel** uses `frontend` as the project root with Vite's `dist` output. [Rewrites](frontend/vercel.json) forward `/api/*` to the Render API before the SPA fallback. The browser needs no production server URL or secret.
 - **Render** uses `backend`, Node 24, `npm ci && npm run build` and `npm start`. Configure `DATABASE_URL`, a private long `JWT_SECRET`, and `NODE_ENV=production`. The platform supplies `PORT`. Production permits the canonical Vercel origin. Add individual trusted origins with a comma-separated `CORS_ORIGINS` list when using a custom domain. Preview links can always use the demo. Credentialed access requires a trusted origin.
 - **Sessions** use a host-only HttpOnly cookie with SameSite=Lax and Secure in production. The client sends `X-Momentum: 1` on writes. The server checks the origin and this header, validates a one-hour signed session and rechecks the account. Revocation and rate limits are scoped to one process. Restarting ends active sessions. Use shared session and rate-limit storage before scaling out.
-- **Probes** separate [process liveness](https://momentum-5jip.onrender.com/live) from [readiness](https://momentum-5jip.onrender.com/ready). The API listens even if MySQL is down. `/health`, `/ready` and `/api/health` return 503 for inaccessible data, incompatible core columns or invalid session configuration. The demo works independently. A successful page load cannot establish that account writes are available.
-- **Existing database**. Check the provider's service status, network access and TLS settings first. A Prisma P1001 connection failure needs connectivity restored. Before applying any SQL, take a backup and compare the actual schema and migration history with [the migrations](backend/prisma/migrations). The fourth migration follows the three historical migrations. It preserves legacy descriptions, target counts and deadlines, renames the date column, widens photo storage and adds expected fields. A database previously synchronized with schema push may already contain these fields. Reconcile on a clone first and baseline only verified changes. Never reset a shared database.
+- **Probes** separate [process liveness](https://momentum-5jip.onrender.com/live) from [readiness](https://momentum-5jip.onrender.com/ready). The API listens even if PostgreSQL is down. `/health`, `/ready` and `/api/health` return 503 for inaccessible data, incompatible core columns or invalid session configuration. The demo works independently. A successful page load cannot establish that account writes are available.
+
+### Provisioning a fresh PostgreSQL database
+
+1. Create a dedicated empty database. The migration role needs to own its application schema or have equivalent DDL privileges. For a hosted service use a direct TLS connection. Keep credentials in the deployment secret store. An example URL shape is `postgresql://USER:PASSWORD@HOST:PORT/DB?sslmode=require&connection_limit=3&pool_timeout=10&connect_timeout=10`. Use your provider's CA and strict certificate verification where available. Budget connections across all instances and leave headroom for migrations.
+2. With the direct URL in `DATABASE_URL`, run `npm ci`, `npm run build` and `npm run migrate` from `backend` at the intended release. Confirm `npx prisma migrate status`. The [initial migration](backend/prisma/migrations) creates the tables, indexes and constraints in one transaction. Never use `db push` or reset against shared data.
+3. Point the API at the migrated database, rotate `JWT_SECRET` to a fresh random value and deploy the matching code. Rotation ends existing sessions. Check `/ready`, then verify sign-up, sign-in and a persistent check-in with a disposable account. If readiness fails, check network access, TLS, database privileges, applied migrations and session settings before opening traffic.
+4. The [MySQL schema and migration history](backend/legacy/mysql) are archived for recovery. The PostgreSQL release starts empty and does not transfer accounts, habits or credentials. Retain any previous database and backups separately. To roll back, restore its matching application version and database configuration together. Reconcile new writes before switching stores.
